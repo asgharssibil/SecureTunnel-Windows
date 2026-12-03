@@ -1,0 +1,47 @@
+#include "policy.h"
+#include <objbase.h>
+#include <iphlpapi.h>
+#pragma comment(lib,"iphlpapi.lib")
+#include <cstdio>
+#pragma comment(lib,"ole32.lib")
+struct Socket {SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+static bool Listen4(Socket& s,sockaddr_in& addr){
+ s.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);addr.sin_family=AF_INET;addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ if(s.s==INVALID_SOCKET||bind(s.s,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))||listen(s.s,16))return false;
+ int n=sizeof(addr);return getsockname(s.s,reinterpret_cast<sockaddr*>(&addr),&n)==0;
+}
+static bool Connect4(const sockaddr_in& addr){
+ Socket s;s.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s.s==INVALID_SOCKET)return false;
+ u_long nb=1;if(ioctlsocket(s.s,FIONBIO,&nb))return false;
+ if(connect(s.s,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr))==0)return true;
+ if(WSAGetLastError()!=WSAEWOULDBLOCK)return false;
+ fd_set w;FD_ZERO(&w);FD_SET(s.s,&w);timeval tv{2,0};
+ if(select(0,nullptr,&w,nullptr,&tv)<=0)return false;
+ int e=0,n=sizeof(e);return getsockopt(s.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&e),&n)==0&&e==0;
+}
+int wmain(){
+ WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 1;
+ wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return 2;
+ Socket a,b;sockaddr_in aa{},bb{};if(!Listen4(a,aa)||!Listen4(b,bb)||!Connect4(aa)||!Connect4(bb))return 3;
+ st::TunnelKeys k{};
+ GUID* ids[]={&k.base.sublayer,&k.base.block4,&k.base.block6,&k.base.permit4,&k.base.permit6,&k.tunnel4,&k.tunnel6};
+ for(auto id:ids)if(FAILED(CoCreateGuid(id)))return 4;
+ DWORD index=0;st::InterfaceIdentity loop{};
+ if(GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&aa),&index)||ConvertInterfaceIndexToLuid(index,&loop.luid)||ConvertInterfaceLuidToGuid(&loop.luid,&loop.guid))return 5;
+ DWORD hold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
+ bool blocked=!hold&&!st::VerifyTunnelPolicy(k,true,nullptr,nullptr,nullptr)&&!Connect4(aa)&&!Connect4(bb);
+ st::Endpoint ep{};ep.executable=path;ep.family=AF_INET;ep.protocol=IPPROTO_TCP;ep.port=ntohs(aa.sin_port);ep.ipv4=aa.sin_addr;
+ DWORD narrow=st::ApplyTunnelPolicy(k,path,&ep,&loop,nullptr);
+ bool endpoint=!narrow&&!st::VerifyTunnelPolicy(k,true,&ep,&loop,nullptr)&&Connect4(aa)&&!Connect4(bb);
+ // Invalid identity must not disturb the previous policy.
+ st::InterfaceIdentity wrong=loop;CoCreateGuid(&wrong.guid);
+ bool rejected=st::ApplyTunnelPolicy(k,path,&ep,&wrong,nullptr)==ERROR_INVALID_PARAMETER&&Connect4(aa)&&!Connect4(bb);
+ DWORD tunnel=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,&loop);
+ bool permit=!tunnel&&!st::VerifyTunnelPolicy(k,true,nullptr,nullptr,&loop)&&Connect4(aa)&&Connect4(bb);
+ DWORD rehold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
+ bool heldAgain=!rehold&&!Connect4(aa)&&!Connect4(bb);
+ DWORD clean=st::RemoveTunnelPolicy(k);
+ bool restored=!clean&&Connect4(aa)&&Connect4(bb);
+ std::printf("Interface policy: hold=%s endpoint=%s reject stale identity=%s tunnel=%s rehold=%s release=%s (errors %lu,%lu,%lu,%lu,%lu)\n",blocked?"PASS":"FAIL",endpoint?"PASS":"FAIL",rejected?"PASS":"FAIL",permit?"PASS":"FAIL",heldAgain?"PASS":"FAIL",restored?"PASS":"FAIL",hold,narrow,tunnel,rehold,clean);
+ return blocked&&endpoint&&rejected&&permit&&heldAgain&&restored?0:6;
+}

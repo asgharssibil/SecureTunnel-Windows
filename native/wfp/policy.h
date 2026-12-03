@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <fwpmu.h>
 #include <cstdint>
+#include <netioapi.h>
 
 // Persistent ALE outbound policy candidate. Not a complete system kill switch.
 // Scope must be non-null: this implementation is deliberately limited to a
@@ -24,4 +25,14 @@ struct Endpoint {
 DWORD ApplyScoped(const Keys& keys,const wchar_t* scope,const Endpoint* allowed);
 DWORD RemoveScoped(const Keys& keys);
 DWORD VerifyScoped(const Keys& keys,bool expectPermit,uint16_t family);
+// Native outbound policy candidate: persistent IPv4/IPv6 ALE rules.
+// A null scope means all applications; use only in an isolated test VM
+// with recovery available until global/boot-time policy is qualified.
+struct TunnelKeys { Keys base; GUID tunnel4; GUID tunnel6; };
+struct InterfaceIdentity { NET_LUID luid; GUID guid; };
+DWORD ApplyTunnelPolicy(const TunnelKeys&,const wchar_t* scope,const Endpoint* endpoint,
+                        const InterfaceIdentity* physical,const InterfaceIdentity* tunnel);
+DWORD VerifyTunnelPolicy(const TunnelKeys&,bool scoped,const Endpoint* endpoint,
+                         const InterfaceIdentity* physical,const InterfaceIdentity* tunnel);
+DWORD RemoveTunnelPolicy(const TunnelKeys&);
 }

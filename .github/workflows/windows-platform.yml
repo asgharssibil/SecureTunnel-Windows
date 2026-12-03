@@ -60,3 +60,7 @@ jobs:
           if errorlevel 1 exit /b 1
           WfpPolicyTest.exe
           if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /W4 /Fe:WfpInterfaceTest.exe native\wfp\interface-test.cpp native\wfp\policy.cpp
+          if errorlevel 1 exit /b 1
+          WfpInterfaceTest.exe
+          if errorlevel 1 exit /b 1

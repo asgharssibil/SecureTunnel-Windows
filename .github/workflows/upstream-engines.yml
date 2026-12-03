@@ -125,6 +125,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'AWG source fetch failed' }
           git -C upstream-amnezia checkout --detach FETCH_HEAD
           if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG revision mismatch' }
+      - name: Compare native baseline WireGuard-mode data path
+        shell: pwsh
+        run: |
+          Push-Location upstream-amnezia
+          go test -mod=readonly -count=1 -v -run '^TestTwoDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          if ($LASTEXITCODE -ne 0) { throw 'Native baseline peer data path failed' }
+          Pop-Location
       - name: Verify actual AWG encrypted peer traffic with native protocol options
         shell: pwsh
         run: |

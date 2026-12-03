@@ -9,3 +9,5 @@ https://learn.microsoft.com/en-us/windows/win32/fwp/object-management
 https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-conditions-available-at-each-filtering-layer
 https://learn.microsoft.com/en-us/windows-hardware/drivers/network/filtering-condition-data-types
 https://learn.microsoft.com/en-us/windows/win32/fwp/filter-arbitration
+
+The new ApplyTunnelPolicy candidate has persistent dual-stack outbound ALE blocks, an exact executable/IP/port/protocol/physical LUID exception, and a tunnel LUID permit. Interface LUID/GUID must match a current OS interface. It supports an executable scope or null (global), but global mode is not exercised or exposed to production. The new test only uses the loopback interface and its own executable. Interface local-LUID is not equivalent to packet egress proof; inbound and packet-layer policy, existing flow reauthorization, boot/reboot protection, stale interface recovery, and isolated global policy tests are required. Microsoft reference: https://learn.microsoft.com/en-us/windows-hardware/drivers/network/filtering-condition-identifiers and https://learn.microsoft.com/en-us/windows/win32/fwp/ale-re-authorization.
