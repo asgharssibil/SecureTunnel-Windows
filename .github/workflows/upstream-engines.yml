@@ -146,9 +146,6 @@ jobs:
         shell: pwsh
         run: |
           Push-Location upstream-amnezia
-          go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)
-          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
-          Pop-Location
- github.com/amnezia-vpn/amneziawg-go/v3/device
+          go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)$' github.com/amnezia-vpn/amneziawg-go/v3/device
           if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
           Pop-Location
