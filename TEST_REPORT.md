@@ -1,3 +1,3 @@
 # Test report
 
-Verified previous commit 55927c9a91ac6bf6f87be2ae1e8946f7a39a9b36: GitHub Actions run 47167335885, both Windows and Ubuntu jobs passed go vet, go test -race and go build. New subscription classification and update signature tests require the new commit's CI result. Real Windows VPN traffic, DNS, protection, signed drivers, and physical-network interoperability remain unverified. No production user profile is used.
+Verified run 47167953644 for 9c4befc6e3ffed792d5802347a52ffcdaca51a2d: 13 tests passed on Windows and Ubuntu, with go vet, race detection and go build successful. New native dependency and DPAPI jobs must be checked before reporting success. No actual VPN handshake, DNS leak, route or kill-switch test has run. No user production credentials were used.

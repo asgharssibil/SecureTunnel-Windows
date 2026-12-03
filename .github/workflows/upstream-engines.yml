@@ -1,0 +1,71 @@
+name: Upstream engine integration (development)
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sing-box:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch and verify pinned upstream source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init upstream-sing-box
+          git -C upstream-sing-box remote add origin https://github.com/SagerNet/sing-box.git
+          git -C upstream-sing-box fetch --depth 1 origin 36c518d82febfc36a2ce65ab5557ab14948e9afa
+          if ($LASTEXITCODE -ne 0) { throw 'upstream fetch failed' }
+          git -C upstream-sing-box checkout --detach FETCH_HEAD
+          if ((git -C upstream-sing-box rev-parse HEAD) -ne '36c518d82febfc36a2ce65ab5557ab14948e9afa') { throw 'revision mismatch' }
+      - name: Build actual sing-box engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location upstream-sing-box
+          $env:CGO_ENABLED = '0'
+          go build -mod=readonly -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
+          if ($LASTEXITCODE -ne 0) { throw 'upstream build failed' }
+          Pop-Location
+          .\sing-box.exe version
+          if ($LASTEXITCODE -ne 0) { throw 'upstream version failed' }
+      - name: Exercise upstream config check through adapter
+        shell: pwsh
+        run: |
+          $env:ST_TEST_SING_BOX = (Resolve-Path .\sing-box.exe).Path
+          $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
+          go test -v ./internal/engine -run '^TestUpstreamSingBoxCheck$' -count=1
+          if ($LASTEXITCODE -ne 0) { throw 'adapter validation failed' }
+  amnezia:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch and verify pinned upstream source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init upstream-amnezia
+          git -C upstream-amnezia remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
+          git -C upstream-amnezia fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
+          if ($LASTEXITCODE -ne 0) { throw 'upstream fetch failed' }
+          git -C upstream-amnezia checkout --detach FETCH_HEAD
+          if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'revision mismatch' }
+      - name: Build actual x64 embedded AmneziaWG DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location upstream-amnezia
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '1'
+          gcc --version
+          if ($LASTEXITCODE -ne 0) { throw 'C compiler unavailable' }
+          go build -mod=readonly -trimpath -buildmode=c-shared -o ../tunnel.dll .
+          if ($LASTEXITCODE -ne 0) { throw 'native build failed' }
+          Pop-Location
+          Get-FileHash .\tunnel.dll -Algorithm SHA256
+          go test -v ./internal/engine ./internal/storage
+          if ($LASTEXITCODE -ne 0) { throw 'Windows adapter tests failed' }
