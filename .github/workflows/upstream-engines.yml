@@ -132,42 +132,7 @@ jobs:
           $env:ST_TEST_SING_BOX = (Resolve-Path .\sing-box.exe).Path
           $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
           if (!(Test-Path $env:ST_TEST_WG_HOST)) { throw 'WireGuard not provisioned' }
-          go test -v -count=1 -timeout=8m -run '^TestNativeEngineSwitch ./internal/engine
-          if ($LASTEXITCODE -ne 0) { throw 'Native switching test failed' }
-  awg-peer:
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Fetch pinned AWG source
-        shell: pwsh
-        run: |
-          git init upstream-amnezia
-          git -C upstream-amnezia remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
-          git -C upstream-amnezia fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
-          if ($LASTEXITCODE -ne 0) { throw 'AWG source fetch failed' }
-          git -C upstream-amnezia checkout --detach FETCH_HEAD
-          if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG revision mismatch' }
-      - name: Apply reproducible AWG transport padding correction
-        shell: pwsh
-        run: |
-          python scripts/patch-awg-core.py upstream-amnezia
-          if ($LASTEXITCODE -ne 0) { throw 'AWG source correction failed' }
-      - name: Compare native baseline WireGuard-mode data path
-        shell: pwsh
-        run: |
-          Push-Location upstream-amnezia
-          go test -mod=readonly -count=1 -v -run '^TestTwoDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
-          if ($LASTEXITCODE -ne 0) { throw 'Native baseline peer data path failed' }
-          Pop-Location
-      - name: Verify actual AWG encrypted peer traffic with native protocol options
-        shell: pwsh
-        run: |
-          Push-Location upstream-amnezia
-          go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)$' github.com/amnezia-vpn/amneziawg-go/v3/device
-          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
-          Pop-Location
- ./internal/engine
+          go test -v -count=1 -timeout=8m -run '^TestNativeEngineSwitch$' ./internal/engine
           if ($LASTEXITCODE -ne 0) { throw 'Native switching test failed' }
   awg-peer:
     runs-on: windows-2022
