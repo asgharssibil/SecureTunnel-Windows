@@ -23,6 +23,9 @@ const wgServiceName="WireGuardTunnel$SecureTunnelWG"
 // paths to IPC. A genuine WFP guard must hold before Start is called.
 type WireGuard struct{
  binary,digest,configPath string
+ serviceName,engineName string
+ serviceArgs []string
+ validate func()error
  probe Probe
  failure Failure
  mu sync.Mutex
@@ -35,8 +38,9 @@ type WireGuard struct{
 func NewWireGuard(binary,digest,configPath string,probe Probe,failure Failure)(*WireGuard,error){
  if probe==nil||failure==nil||!filepath.IsAbs(configPath)||filepath.Clean(configPath)!=configPath||filepath.Base(configPath)!="SecureTunnelWG.conf"{return nil,errors.New("invalid WireGuard construction")}
  if e:=VerifyBinary(binary,digest);e!=nil{return nil,e}
- w:=&WireGuard{binary:binary,digest:digest,configPath:configPath,probe:probe,failure:failure}
- if e:=w.checkConfig();e!=nil{return nil,e};return w,nil
+ w:=&WireGuard{binary:binary,digest:digest,configPath:configPath,probe:probe,failure:failure,serviceName:wgServiceName,engineName:"WireGuard",serviceArgs:[]string{"/tunnelservice",configPath}}
+ w.validate=w.checkConfig
+ if e:=w.validate();e!=nil{return nil,e};return w,nil
 }
 func(w *WireGuard)checkConfig()error{
  info,e:=os.Lstat(w.configPath)
@@ -47,19 +51,19 @@ func(w *WireGuard)checkConfig()error{
  return nil
 }
 func(w *WireGuard)Start(ctx context.Context,p lifecycle.Profile,g uint64)error{
- if p.Engine!="WireGuard"||g==0{return errors.New("invalid WireGuard session")}
+ if p.Engine!=w.engineName||g==0{return errors.New("invalid WireGuard session")}
  w.mu.Lock();defer w.mu.Unlock()
  if w.service!=nil{return errors.New("service already owned")}
  if e:=ctx.Err();e!=nil{return e}
  if e:=VerifyBinary(w.binary,w.digest);e!=nil{return e}
- if e:=w.checkConfig();e!=nil{return e}
+ if e:=w.validate();e!=nil{return e}
  m,e:=mgr.Connect();if e!=nil{return errors.New("SCM unavailable")}
  // CreateService atomically fails if the reserved name already exists.
  // Never delete or take over a pre-existing service.
- s,e:=m.CreateService(wgServiceName,w.binary,mgr.Config{
-  DisplayName:"SecureTunnel WireGuard",ServiceType:windows.SERVICE_WIN32_OWN_PROCESS,StartType:mgr.StartManual,ErrorControl:mgr.ErrorNormal,
+ s,e:=m.CreateService(w.serviceName,w.binary,mgr.Config{
+  DisplayName:"SecureTunnel "+w.engineName,ServiceType:windows.SERVICE_WIN32_OWN_PROCESS,StartType:mgr.StartManual,ErrorControl:mgr.ErrorNormal,
   Dependencies:[]string{"Nsi","TcpIp"},SidType:windows.SERVICE_SID_TYPE_UNRESTRICTED,
- },"/tunnelservice",w.configPath)
+ },w.serviceArgs...)
  if e!=nil{m.Disconnect();return errors.New("WireGuard service creation failed")}
  w.manager=m;w.service=s;w.generation=g;w.stopping=false
  if e=s.Start();e!=nil{return errors.New("WireGuard service start failed")}
@@ -110,7 +114,8 @@ func(w *WireGuard)Stop(ctx context.Context)error{
  // Verify the service configuration still matches our exact owned image.
  c,e:=s.Config();if e!=nil{return errors.New("service identity unverified")}
  args,e:=windows.DecomposeCommandLine(c.BinaryPathName)
- if e!=nil||len(args)!=3||!strings.EqualFold(args[0],w.binary)||args[1]!="/tunnelservice"||!strings.EqualFold(args[2],w.configPath){return errors.New("service ownership mismatch")}
+ if e!=nil||len(args)!=len(w.serviceArgs)+1||!strings.EqualFold(args[0],w.binary){return errors.New("service ownership mismatch")}
+ for i,v:=range w.serviceArgs{if args[i+1]!=v{return errors.New("service ownership mismatch")}}
  st,e:=s.Query();if e!=nil{return errors.New("service state unverified")}
  if st.State!=svc.Stopped{_,_ = s.Control(svc.Stop);if e=w.wait(ctx,svc.Stopped);e!=nil{return e}}
  if e=s.Delete();e!=nil&&e!=windows.ERROR_SERVICE_MARKED_FOR_DELETE{return errors.New("service deletion failed")}

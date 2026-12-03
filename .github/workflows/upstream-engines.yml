@@ -69,3 +69,21 @@ jobs:
           Get-FileHash .\tunnel.dll -Algorithm SHA256
           go test -v ./internal/engine ./internal/storage
           if ($LASTEXITCODE -ne 0) { throw 'Windows adapter tests failed' }
+      - name: Provision pinned Wintun and dedicated AWG worker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          if ((Get-FileHash wintun.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51') { throw 'Wintun archive mismatch' }
+          Expand-Archive wintun.zip -DestinationPath wintun-driver
+          Copy-Item wintun-driver/wintun/bin/amd64/wintun.dll .
+          if ((Get-AuthenticodeSignature .\wintun.dll).Status -ne 'Valid') { throw 'Wintun signature invalid' }
+          go build -mod=readonly -trimpath -o SecureTunnel.AWG.exe ./cmd/stawg
+          if ($LASTEXITCODE -ne 0) { throw 'AWG worker build failed' }
+      - name: Start real AWG SCM service and verify scoped route
+        shell: pwsh
+        run: |
+          $env:ST_TEST_AWG_HOST = (Resolve-Path .\SecureTunnel.AWG.exe).Path
+          $env:ST_TEST_AWG_DLL = (Resolve-Path .\tunnel.dll).Path
+          go test -v -count=1 -run '^TestNativeAWGService$' ./internal/engine
+          if ($LASTEXITCODE -ne 0) { throw 'Native AWG runtime test failed' }
