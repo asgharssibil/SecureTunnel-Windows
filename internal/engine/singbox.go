@@ -26,6 +26,7 @@ type SingBox struct{
  done chan struct{}
  generation uint64
  stopping bool
+ containment func()
 }
 // NewSingBox accepts only a configuration produced by a trusted policy compiler.
 // Do not forward arbitrary imported JSON to this privileged adapter.
@@ -60,11 +61,13 @@ func(s *SingBox) Start(ctx context.Context,p lifecycle.Profile,g uint64)error{
  if e:=ctx.Err();e!=nil{return errors.New("engine start canceled")}
  // No CommandContext here: the lifecycle start context ends after startup.
  c:=s.command(nil,"run")
- if e:=c.Start();e!=nil{return errors.New("engine start failed")}
+ closeJob,e:=startContained(c,s.config);if e!=nil{return errors.New("engine containment or start failed")}
+ s.containment=closeJob
  s.cmd=c;s.done=make(chan struct{});s.generation=g;s.stopping=false
  done:=s.done
  go func(){
   _=c.Wait()
+  closeJob()
   s.mu.Lock();expected:=s.stopping;close(done);s.mu.Unlock()
   if !expected{s.failure(g)}
  }()
@@ -80,14 +83,14 @@ func(s *SingBox) Verify(ctx context.Context)error{
 func(s *SingBox) Stop(ctx context.Context)error{
  s.mu.Lock()
  if s.cmd==nil{s.mu.Unlock();return nil}
- s.stopping=true;c,done:=s.cmd,s.done
+ s.stopping=true;c,done,closeJob:=s.cmd,s.done,s.containment
  s.mu.Unlock()
- // Forced termination is a development fallback. Production requires a
- // job object, graceful shutdown, and independently verified route cleanup.
- select{case <-done:default:_=c.Process.Kill()}
+ // Close the job before killing the root. Graceful native teardown and
+ // independent route cleanup still need integration.
+ select{case <-done:default:closeJob();_=c.Process.Kill()}
  select{
  case <-done:
-  s.mu.Lock();if s.cmd==c{s.cmd=nil;s.done=nil};s.mu.Unlock();return nil
+  s.mu.Lock();if s.cmd==c{s.cmd=nil;s.done=nil;s.containment=nil};s.mu.Unlock();return nil
  case <-ctx.Done():return errors.New("engine stop not confirmed")
  }
 }
