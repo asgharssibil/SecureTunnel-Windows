@@ -17,6 +17,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'service tests failed' }
           go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
           if ($LASTEXITCODE -ne 0) { throw 'service build failed' }
+      - name: Exercise actual Windows SCM service
+        shell: pwsh
+        run: ./scripts/test-scm.ps1
   desktop:
     runs-on: windows-2022
     timeout-minutes: 15
@@ -32,6 +35,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'desktop build failed' }
           go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o desktop/bin/Release/net10.0-windows/SecureTunnel.Profiles.exe ./cmd/stprofiles
           if ($LASTEXITCODE -ne 0) { throw 'profile helper build failed' }
+      - name: Exercise profile helper through redirected stdin
+        shell: pwsh
+        run: ./scripts/test-profiles.ps1
   wfp:
     runs-on: windows-2022
     timeout-minutes: 10

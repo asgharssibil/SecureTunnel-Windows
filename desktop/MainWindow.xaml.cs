@@ -18,6 +18,7 @@ public partial class MainWindow : Window
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
             await using var pipe=new NamedPipeClientStream(".", "SecureTunnel.Windows.Control.v1", PipeDirection.InOut, PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(timeout.Token);
+            if(!ServiceIdentity.IsExpectedServer(pipe))throw new InvalidDataException();
             var bytes=Encoding.UTF8.GetBytes("{\"version\":1,\"operation\":\"status\"}\n");
             await pipe.WriteAsync(bytes,timeout.Token);
             using var memory=new MemoryStream();
