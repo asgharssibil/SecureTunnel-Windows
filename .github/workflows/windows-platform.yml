@@ -64,3 +64,12 @@ jobs:
           if errorlevel 1 exit /b 1
           WfpInterfaceTest.exe
           if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /W4 /LD /Fe:SecureTunnel.Wfp.dll native\wfp\bridge.cpp native\wfp\policy.cpp
+          if errorlevel 1 exit /b 1
+      - name: Exercise Go lifecycle against native scoped WFP guard
+        shell: pwsh
+        run: |
+          $env:ST_TEST_WFP_DLL = (Resolve-Path .\SecureTunnel.Wfp.dll).Path
+          $env:ST_TEST_WFP_SHA256 = (Get-FileHash $env:ST_TEST_WFP_DLL -Algorithm SHA256).Hash
+          go test -mod=readonly -v -count=1 -run '^TestNativeScopedGuardLifecycle$' ./internal/guard
+          if ($LASTEXITCODE -ne 0) { throw 'native Go WFP guard failed' }
