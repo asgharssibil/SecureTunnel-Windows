@@ -16,7 +16,11 @@ func TestJobKillOnClose(t *testing.T){
  defer stop()
  ready:=make(chan bool,1);go func(){b:=make([]byte,6);_,e:=io.ReadFull(out,b);ready<-e==nil&&strings.Contains(string(b),"READY")}()
  select{case ok:=<-ready:if !ok{t.Fatal("child did not receive configuration")};case <-time.After(8*time.Second):t.Fatal("child readiness timeout")}
- stop()
+ // Wait before closing the job: the helper must remain alive, not exit on its own.
  done:=make(chan error,1);go func(){done<-c.Wait()}()
- select{case e:=<-done:if e==nil{t.Fatal("job child exited unexpectedly cleanly")};case <-time.After(8*time.Second):_ = c.Process.Kill();t.Fatal("job close did not terminate child")}
+ select{case <-done:t.Fatal("child exited before job close");case <-time.After(250*time.Millisecond):}
+ stop()
+ // Windows kill-on-close may produce exit code zero; the actual criterion is
+ // bounded termination of a previously live helper that otherwise sleeps 60 s.
+ select{case <-done:if c.ProcessState==nil||!c.ProcessState.Exited(){t.Fatal("child termination unconfirmed")};case <-time.After(8*time.Second):_ = c.Process.Kill();t.Fatal("job close did not terminate child")}
 }

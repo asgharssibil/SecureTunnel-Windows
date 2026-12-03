@@ -1,5 +1,9 @@
 # Test report
 
-Verified a7aabb14f03e0547996256e0c059736c4d94ed00: core, platform and upstream CI succeeded. Run 47185520481 explicitly passed TestUpstreamVLESSPolicy, TestUpstreamEncryptedTraffic and TestUpstreamSingBoxCheck on Windows. The encrypted test starts real sing-box client and server processes, transfers synthetic HTTP data over local Shadowsocks, and rejects the path when the peer is stopped. This is local proxy traffic, not an internet VPN or TUN leak test.
+Verified commit 376d2a19da39b5a3b882fa039f01de6192926c73:
+- Run 47190984161: Windows platform build and persistent scoped WFP test passed: persistent readback, IPv4/IPv6 blocking, cleanup/restoration.
+- Run 47190984084: real local Shadowsocks data transfer, VLESS policy and native sing-box check passed. Amnezia DLL build completed but its subsequent adapter test failed.
+- Run 47190984246: Linux passed; Windows failed TestJobKillOnClose because it incorrectly required a nonzero exit code. The test now checks a live child before closing its job and bounded exit after close. New results are not yet verified.
+- New native scoped endpoint-exception and atomic transition tests require CI verification.
 
-New Windows Job Object and persistent executable-scoped WFP traffic tests require verification of the new commit. No production user credentials are used.
+No actual internet tunnel, system-wide persistent policy, boot-time protection or DNS leak test has passed. No production credentials used.
