@@ -7,7 +7,8 @@ namespace SecureTunnel.Desktop;
 public partial class MainWindow : Window
 {
     private bool busy;
-    public MainWindow(){InitializeComponent();Loaded += async (_,_)=> await RefreshAsync();}
+    private bool profilesBusy;
+    public MainWindow(){InitializeComponent();Loaded += async (_,_)=> { await RefreshAsync(); await ProfilesAsync("list"); };}
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async Task RefreshAsync()
     {
@@ -37,5 +38,49 @@ public partial class MainWindow : Window
         }
         catch(Exception){ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";}
         finally{busy=false;}
+    }
+    private async Task ProfilesAsync(string operation,string? input=null,string? id=null)
+    {
+        if(profilesBusy)return;
+        profilesBusy=true;ProfilesStatus.Text="Working…";
+        try{
+            var reply=await ProfilesClient.RunAsync(operation,input,id);
+            if(reply.Error!=null){ProfilesStatus.Text="Operation rejected. Existing profiles were not intentionally replaced.";return;}
+            ProfilesList.ItemsSource=reply.Profiles??Array.Empty<ProfileItem>();
+            ProfilesStatus.Text=operation is "import" or "fetch"?$"Added {reply.Added}; unsupported entries skipped: {reply.Skipped}.":$"Saved profiles: {ProfilesList.Items.Count}.";
+        }catch{ProfilesStatus.Text="Profile operation failed or helper unavailable.";}
+        finally{profilesBusy=false;}
+    }
+    private async void ProfilesRefreshClick(object sender,RoutedEventArgs e)=>await ProfilesAsync("list");
+    private async void ClipboardClick(object sender,RoutedEventArgs e){
+        if(profilesBusy)return;
+        try{if(Clipboard.ContainsText())await ProfilesAsync("import",Clipboard.GetText());else ProfilesStatus.Text="Clipboard has no text.";}
+        catch{ProfilesStatus.Text="Clipboard unavailable.";}
+    }
+    private async void FileClick(object sender,RoutedEventArgs e){
+        if(profilesBusy)return;
+        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Profile files|*.conf;*.json;*.txt;*.sub|All files|*.*",CheckFileExists=true};
+        if(dialog.ShowDialog()!=true)return;
+        try{
+            await using var stream=File.OpenRead(dialog.FileName);
+            if(stream.Length>8_000_000){ProfilesStatus.Text="File too large.";return;}
+            using var reader=new StreamReader(stream,new UTF8Encoding(false,true),true);
+            var buffer=new char[4096];var result=new StringBuilder();int n;
+            while((n=await reader.ReadAsync(buffer.AsMemory()))>0){
+                if(result.Length+n>8_000_000)throw new InvalidDataException();
+                result.Append(buffer,0,n);
+            }
+            await ProfilesAsync("import",result.ToString());
+        }catch{ProfilesStatus.Text="File cannot be imported.";}
+    }
+    private async void FetchClick(object sender,RoutedEventArgs e){
+        if(profilesBusy)return;
+        if(MessageBox.Show("VPN protection is not active. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        var url=SubscriptionUrl.Password;SubscriptionUrl.Clear();
+        await ProfilesAsync("fetch",url);
+    }
+    private async void DeleteClick(object sender,RoutedEventArgs e){
+        if(profilesBusy||ProfilesList.SelectedItem is not ProfileItem p)return;
+        if(MessageBox.Show("Delete selected saved profile?","Delete profile",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)await ProfilesAsync("delete",id:p.Id);
     }
 }

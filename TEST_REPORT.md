@@ -1,9 +1,5 @@
 # Test report
 
-Verified commit 376d2a19da39b5a3b882fa039f01de6192926c73:
-- Run 47190984161: Windows platform build and persistent scoped WFP test passed: persistent readback, IPv4/IPv6 blocking, cleanup/restoration.
-- Run 47190984084: real local Shadowsocks data transfer, VLESS policy and native sing-box check passed. Amnezia DLL build completed but its subsequent adapter test failed.
-- Run 47190984246: Linux passed; Windows failed TestJobKillOnClose because it incorrectly required a nonzero exit code. The test now checks a live child before closing its job and bounded exit after close. New results are not yet verified.
-- New native scoped endpoint-exception and atomic transition tests require CI verification.
+Verified commit 4e8a5d5c13335ecbb885eaed5e132c5c1b9ac82b: all seven jobs passed. Core run 47192280202: 24 Windows passes, 17 Linux passes, three optional upstream checks skipped in each. Run 47192280238: native builds and all three upstream sing-box tests passed. Run 47192280412: WPF and service compiled; persistent WFP readback, scoped IPv4/IPv6 blocking, narrow endpoint, atomic switch and release passed. Job Object termination test passed.
 
-No actual internet tunnel, system-wide persistent policy, boot-time protection or DNS leak test has passed. No production credentials used.
+New user-scope DPAPI vault, CLI and WPF profile management require CI verification. No system-wide VPN or DNS leak test has passed. No production credentials used.
