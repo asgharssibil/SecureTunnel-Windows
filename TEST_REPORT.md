@@ -1,5 +1,9 @@
 # Test report
 
-Verified 258ca791f9b571c85e99dee11aaa1dfda8b29297: core and Windows platform workflows passed. Run 47198797706: native AWG worker, signed pinned Wintun, actual SCM service startup, adapter route verification and shutdown passed TestNativeAWGService. No remote handshake was tested. VLESS policy and sing-box config check passed; encrypted local sing-box traffic failed at server readiness after 35 seconds. Root cause is not confirmed. New changes reserve distinct local ports, cancel cooperative probes on process exit, and distinguish early process exit. No failed test is disabled.
+Verified 8eaa4e7c6d5cb71b7e4f4750ffd82089a2c06a25:
+- Core and Windows platform CI passed.
+- sing-box VLESS, encrypted local traffic and config checks passed on the latest run; previous timeout root cause is not proven.
+- Pinned upstream AWG TestAWGDevicePing failed: both directions logged handshake initiation/response but ICMP payload transfer timed out. This is an unresolved upstream data-path failure, not a success. The test remains mandatory in a separate job so it no longer suppresses independent native SCM tests.
+- Native AWG service startup/route/stop passed on 258ca79.
 
-New monitoring/handshake statistics parser tests and upstream AWG peer data-path test await CI. The upstream test uses real native protocol options and local sockets with synthetic TUN devices; it is distinct from the Wintun service route test. No system-wide VPN or global WFP qualification yet.
+New test switches actual native AWG and sing-box TUN adapters four times through the lifecycle manager, checks scoped OS routes, checks stale generation rejection and cleans up. It uses a test-only ordering guard, benchmark-range routes, no default-route/DNS changes, and no remote server. New AWG UAPI statistics adapter reads an owned service pipe after checking its PID, returning only redacted counters and handshake time. New CI results pending.

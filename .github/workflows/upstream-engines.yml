@@ -69,13 +69,6 @@ jobs:
           Get-FileHash .\tunnel.dll -Algorithm SHA256
           go test -v ./internal/engine ./internal/storage
           if ($LASTEXITCODE -ne 0) { throw 'Windows adapter tests failed' }
-      - name: Verify actual AWG encrypted peer traffic with native protocol options
-        shell: pwsh
-        run: |
-          Push-Location upstream-amnezia
-          go test -mod=readonly -count=1 -v -run '^TestAWGDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
-          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
-          Pop-Location
       - name: Provision pinned Wintun and dedicated AWG worker
         shell: pwsh
         run: |
@@ -94,3 +87,48 @@ jobs:
           $env:ST_TEST_AWG_DLL = (Resolve-Path .\tunnel.dll).Path
           go test -v -count=1 -run '^TestNativeAWGService$' ./internal/engine
           if ($LASTEXITCODE -ne 0) { throw 'Native AWG runtime test failed' }
+      - name: Build pinned sing-box for native switching test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init upstream-switch-sing-box
+          git -C upstream-switch-sing-box remote add origin https://github.com/SagerNet/sing-box.git
+          git -C upstream-switch-sing-box fetch --depth 1 origin 36c518d82febfc36a2ce65ab5557ab14948e9afa
+          if ($LASTEXITCODE -ne 0) { throw 'switch engine fetch failed' }
+          git -C upstream-switch-sing-box checkout --detach FETCH_HEAD
+          if ((git -C upstream-switch-sing-box rev-parse HEAD) -ne '36c518d82febfc36a2ce65ab5557ab14948e9afa') { throw 'switch engine revision mismatch' }
+          Push-Location upstream-switch-sing-box
+          $env:CGO_ENABLED = '0'
+          go build -mod=readonly -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
+          if ($LASTEXITCODE -ne 0) { throw 'switch engine build failed' }
+          Pop-Location
+      - name: Switch native AWG and sing-box TUN through lifecycle manager
+        shell: pwsh
+        run: |
+          $env:ST_TEST_AWG_HOST = (Resolve-Path .\SecureTunnel.AWG.exe).Path
+          $env:ST_TEST_AWG_DLL = (Resolve-Path .\tunnel.dll).Path
+          $env:ST_TEST_SING_BOX = (Resolve-Path .\sing-box.exe).Path
+          $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
+          go test -v -count=1 -timeout=8m -run '^TestNativeEngineSwitch$' ./internal/engine
+          if ($LASTEXITCODE -ne 0) { throw 'Native switching test failed' }
+  awg-peer:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch pinned AWG source
+        shell: pwsh
+        run: |
+          git init upstream-amnezia
+          git -C upstream-amnezia remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
+          git -C upstream-amnezia fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
+          if ($LASTEXITCODE -ne 0) { throw 'AWG source fetch failed' }
+          git -C upstream-amnezia checkout --detach FETCH_HEAD
+          if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG revision mismatch' }
+      - name: Verify actual AWG encrypted peer traffic with native protocol options
+        shell: pwsh
+        run: |
+          Push-Location upstream-amnezia
+          go test -mod=readonly -count=1 -v -run '^TestAWGDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
+          Pop-Location
