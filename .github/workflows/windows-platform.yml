@@ -73,5 +73,8 @@ jobs:
           $env:ST_TEST_WFP_SHA256 = (Get-FileHash $env:ST_TEST_WFP_DLL -Algorithm SHA256).Hash
           go test -mod=readonly -c -o SecureTunnel.Guard.Tests.exe ./internal/guard
           if ($LASTEXITCODE -ne 0) { throw 'native guard test compile failed' }
-          .\SecureTunnel.Guard.Tests.exe -test.v -test.count=1 -test.run '^TestNativeScopedGuard(Lifecycle|Recovery)$'
+          $testArgs = @('-test.v', '-test.count=1', '-test.run=^TestNativeScopedGuard(Lifecycle|Recovery)
+          if ($LASTEXITCODE -ne 0) { throw 'native Go WFP guard failed' }
+, '-test.timeout=5m')
+          & .\SecureTunnel.Guard.Tests.exe @testArgs
           if ($LASTEXITCODE -ne 0) { throw 'native Go WFP guard failed' }
