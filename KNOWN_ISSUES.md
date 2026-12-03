@@ -1,3 +1,5 @@
 # Known issues
 
 Development only. AWG S4 regression and native three-engine scoped switching passed. New WFP DLL and Go guard are deliberately limited to executable-scoped policy; they do not enable global mode or production connection controls. Scope, endpoint and interface policy readback is still incomplete (not every condition value is checked). Installer-owned immutable binary paths, persistent policy key journal/recovery, packet-layer and inbound protection, boot/reboot, remote handshake and leak qualification, service profile provisioning and actual production VPN connection are outstanding. DNS, split tunneling, QR/browser, signed installer and update remain incomplete. No stable release authorized.
+
+Go-to-WFP enforcement regression failed in run 47210558540 although native C++ tests passed. No claim of working integrated guard. New diagnostics and recovery test pending. Journal recovery requires administrator-owned immutable directory and does not qualify reboot behavior; do not activate global mode.

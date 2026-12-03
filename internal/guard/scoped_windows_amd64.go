@@ -25,6 +25,7 @@ type ResolveTunnel func(context.Context,lifecycle.Profile)(Identity,error)
 type Scoped struct{
  keys Keys
  scope *uint16
+ scopePath string
  apply,verify,remove uintptr
  endpoints ResolveEndpoint
  tunnel ResolveTunnel
@@ -71,7 +72,7 @@ func NewScoped(path,digest,scope string,keys Keys,ep ResolveEndpoint,tun Resolve
  verify,e:=get("STVerifyScopedV1");if e!=nil{return nil,e}
  remove,e:=get("STRemoveScopedV1");if e!=nil{return nil,e}
  // Leave the DLL resident for this process. No concurrent unload is allowed.
- return &Scoped{keys:keys,scope:name,apply:apply,verify:verify,remove:remove,endpoints:ep,tunnel:tun},nil
+ return &Scoped{keys:keys,scope:name,scopePath:scope,apply:apply,verify:verify,remove:remove,endpoints:ep,tunnel:tun},nil
 }
 func(g *Scoped)call(proc uintptr,ep *Endpoint,tunnel *Identity)error{
  var ip *uint16;var port,protocol uintptr;var physical *Identity
