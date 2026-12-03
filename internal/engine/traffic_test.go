@@ -14,9 +14,9 @@ import(
  "time"
  "securetunnel/windows/internal/lifecycle"
 )
-func freePort(t *testing.T)int{
+func reservePort(t *testing.T)net.Listener{
  t.Helper();l,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)}
- p:=l.Addr().(*net.TCPAddr).Port;_ = l.Close();return p
+ t.Cleanup(func(){_ = l.Close()});return l
 }
 func waitPort(ctx context.Context,port int)error{
  addr:=fmt.Sprintf("127.0.0.1:%d",port)
@@ -32,7 +32,10 @@ func TestUpstreamEncryptedTraffic(t *testing.T){
  ctx,cancel:=context.WithTimeout(context.Background(),35*time.Second);defer cancel()
  payload:="securetunnel synthetic encrypted data path"
  httpServer:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){_,_=io.WriteString(w,payload)}));defer httpServer.Close()
- serverPort:=freePort(t);clientPort:=freePort(t);for clientPort==serverPort{clientPort=freePort(t)}
+ // Hold both port reservations simultaneously until each engine starts.
+ serverReservation:=reservePort(t);clientReservation:=reservePort(t)
+ serverPort:=serverReservation.Addr().(*net.TCPAddr).Port
+ clientPort:=clientReservation.Addr().(*net.TCPAddr).Port
  password:="synthetic CI credential only"
  serverJSON:=fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"shadowsocks","tag":"ss-in","listen":"127.0.0.1","listen_port":%d,"method":"aes-256-gcm","password":%q}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}}`,serverPort,password)
  clientJSON:=fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"mixed","tag":"test-in","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"shadowsocks","tag":"proxy","server":"127.0.0.1","server_port":%d,"method":"aes-256-gcm","password":%q}],"route":{"final":"proxy"}}`,clientPort,serverPort,password)
@@ -41,8 +44,9 @@ func TestUpstreamEncryptedTraffic(t *testing.T){
  fail:=func(g uint64){select{case failures<-g:default:}}
  server,e:=NewSingBox(path,digest,serverJSON,func(c context.Context,_ uint64)error{return waitPort(c,serverPort)},fail);if e!=nil{t.Fatal(e)}
  defer func(){c,stop:=context.WithTimeout(context.Background(),5*time.Second);defer stop();if e:=server.Stop(c);e!=nil{t.Error(e)}}()
+ _ = serverReservation.Close()
  if e=server.Start(ctx,lifecycle.Profile{ID:"server",Engine:"sing-box"},1);e!=nil{t.Fatal(e)}
- if e=server.Verify(ctx);e!=nil{t.Fatal(e)}
+ if e=server.Verify(ctx);e!=nil{t.Fatal("server readiness failed",e)}
  proxy,_:=url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d",clientPort))
  transport:=&http.Transport{Proxy:http.ProxyURL(proxy),DisableKeepAlives:true};defer transport.CloseIdleConnections()
  httpClient:=&http.Client{Transport:transport,Timeout:2*time.Second}
@@ -54,6 +58,7 @@ func TestUpstreamEncryptedTraffic(t *testing.T){
  }
  client,e:=NewSingBox(path,digest,clientJSON,probe,fail);if e!=nil{t.Fatal(e)}
  defer func(){c,stop:=context.WithTimeout(context.Background(),5*time.Second);defer stop();if e:=client.Stop(c);e!=nil{t.Error(e)}}()
+ _ = clientReservation.Close()
  if e=client.Start(ctx,lifecycle.Profile{ID:"client",Engine:"sing-box"},2);e!=nil{t.Fatal(e)}
  if e=client.Verify(ctx);e!=nil{t.Fatal("encrypted loopback data transfer failed",e)}
  // With the only remote Shadowsocks server stopped, the same probe must fail.

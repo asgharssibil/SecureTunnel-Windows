@@ -107,3 +107,28 @@ func(m *Manager) Disconnect(release bool)error{
  if err:=m.invoke(m.guard.Release);err!=nil{m.publish(Failed,"GUARD_RELEASE_FAILED",Profile{});return errors.New("protection release failed")}
  m.publish(Disconnected,"",Profile{});return nil
 }
+
+// CheckCurrent revalidates the live engine under the same serialization lock
+// used for transitions. A stale monitoring generation can never affect a
+// replacement. Call only from a bounded periodic service monitor; the probe
+// must be cooperative and must not perform unapproved external requests.
+func(m *Manager) CheckCurrent(generation uint64)bool{
+ m.operation.Lock();defer m.operation.Unlock()
+ st:=m.Status()
+ if st.Generation!=generation||st.State!=Connected||m.current==nil{return false}
+ if e:=m.invoke(m.current.Verify);e==nil{return true}
+ p:=Profile{ID:st.ActiveID,Engine:st.Engine}
+ if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});e!=nil{
+  m.next();m.publish(Failed,"GUARD_HOLD_FAILED",Profile{});return false
+ }
+ _=m.abort("DATA_PATH_LOST");return false
+}
+// Monitor is intentionally not started by the incomplete production service.
+// It detects an unverified path even while the engine process remains alive.
+func(m *Manager) Monitor(ctx context.Context,interval time.Duration)error{
+ if interval<250*time.Millisecond||interval>time.Minute{return errors.New("invalid monitoring interval")}
+ t:=time.NewTicker(interval);defer t.Stop()
+ for{select{case <-ctx.Done():return nil;case <-t.C:
+  s:=m.Status();if s.State==Connected{m.CheckCurrent(s.Generation)}
+ }}
+}

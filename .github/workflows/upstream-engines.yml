@@ -69,6 +69,13 @@ jobs:
           Get-FileHash .\tunnel.dll -Algorithm SHA256
           go test -v ./internal/engine ./internal/storage
           if ($LASTEXITCODE -ne 0) { throw 'Windows adapter tests failed' }
+      - name: Verify actual AWG encrypted peer traffic with native protocol options
+        shell: pwsh
+        run: |
+          Push-Location upstream-amnezia
+          go test -mod=readonly -count=1 -v -run '^TestAWGDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
+          Pop-Location
       - name: Provision pinned Wintun and dedicated AWG worker
         shell: pwsh
         run: |

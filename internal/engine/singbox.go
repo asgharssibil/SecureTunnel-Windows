@@ -77,7 +77,13 @@ func(s *SingBox) Verify(ctx context.Context)error{
  s.mu.Lock();done,g:=s.done,s.generation;s.mu.Unlock()
  if done==nil{return errors.New("engine not started")}
  select{case <-done:return errors.New("engine exited");default:}
- if e:=s.probe(ctx,g);e!=nil{return errors.New("data path unverified")}
+ // Cancel a cooperative probe immediately when the process exits.
+ probeCtx,cancel:=context.WithCancel(ctx);defer cancel()
+ watcher:=make(chan struct{});defer close(watcher)
+ go func(){select{case <-done:cancel();case <-watcher:}}()
+ e:=s.probe(probeCtx,g)
+ select{case <-done:return errors.New("engine exited during verification");default:}
+ if e!=nil{return errors.New("data path unverified")}
  select{case <-done:return errors.New("engine exited");default:return nil}
 }
 func(s *SingBox) Stop(ctx context.Context)error{
