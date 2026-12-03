@@ -1,0 +1,43 @@
+name: Windows platform integration (development)
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  service:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build service and test ACL pipe
+        shell: pwsh
+        run: |
+          go test -mod=readonly -race -v ./internal/control ./internal/storage
+          if ($LASTEXITCODE -ne 0) { throw 'service tests failed' }
+          go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
+          if ($LASTEXITCODE -ne 0) { throw 'service build failed' }
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build WPF desktop
+        run: dotnet build desktop/SecureTunnel.Desktop.csproj -c Release
+  wfp:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Compile scoped WFP integration test
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /W4 /Fe:WfpScopedTest.exe native\wfp\scoped-test.cpp
+          if errorlevel 1 exit /b 1
+          WfpScopedTest.exe
+          if errorlevel 1 exit /b 1

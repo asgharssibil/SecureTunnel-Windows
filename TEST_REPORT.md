@@ -1,3 +1,5 @@
 # Test report
 
-Verified run 47167953644 for 9c4befc6e3ffed792d5802347a52ffcdaca51a2d: 13 tests passed on Windows and Ubuntu, with go vet, race detection and go build successful. New native dependency and DPAPI jobs must be checked before reporting success. No actual VPN handshake, DNS leak, route or kill-switch test has run. No user production credentials were used.
+Verified CI run 47176475332 for da82dff1e744d9bd70345d8bf08c514dd825f7ea: Windows 15 passed and one skipped; Linux 14 passed and one skipped; vet, race and build passed. Run 47176475242: pinned x64 AmneziaWG DLL built; pinned sing-box built and TestUpstreamSingBoxCheck passed; DPAPI roundtrip passed. sing-box reported version unknown because build metadata was not injected; pinned commit is verified, release metadata still needs fixing.
+
+New SCM, IPC, WPF and scoped WFP tests require verification of the new commit. No VPN handshake, actual route or DNS leak measurement has run. No production user credentials were used.
