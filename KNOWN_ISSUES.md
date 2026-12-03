@@ -1,3 +1,5 @@
 # Known issues
 
 Development only. Native AWG/sing-box scoped route switching passed, sing-box local encrypted traffic passed, and native AWG SCM route/stop passed. Upstream AWG peer payload remains failing despite handshake messages. The latest global-capable outbound ALE policy candidate is unqualified; only scoped loopback test is enabled. It checks interface identity but does not verify every condition value or actual egress on all packet paths; packet-layer, inbound, boot/reboot and recovery qualification and integration with service are required. Main service still refuses VPN connection commands. WireGuard actual driver testing, native AWG data path, DNS leakage, split tunneling, QR, browser, installer, signed update installation remain open. No stable release authorized.
+
+AWG peer investigation: baseline wire-mode passed, nonzero S4 peer test failed. A stale S4 offset across blocking TUN read is a concrete candidate defect; local source correction applied to the pinned native dependency in both CI jobs. Await repeat of the original peer test and native runtime tests; do not mark resolved prematurely.

@@ -53,6 +53,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'upstream fetch failed' }
           git -C upstream-amnezia checkout --detach FETCH_HEAD
           if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'revision mismatch' }
+      - name: Apply reproducible AWG transport padding correction
+        shell: pwsh
+        run: |
+          python scripts/patch-awg-core.py upstream-amnezia
+          if ($LASTEXITCODE -ne 0) { throw 'AWG source correction failed' }
       - name: Build actual x64 embedded AmneziaWG DLL
         shell: pwsh
         run: |
@@ -125,6 +130,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'AWG source fetch failed' }
           git -C upstream-amnezia checkout --detach FETCH_HEAD
           if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG revision mismatch' }
+      - name: Apply reproducible AWG transport padding correction
+        shell: pwsh
+        run: |
+          python scripts/patch-awg-core.py upstream-amnezia
+          if ($LASTEXITCODE -ne 0) { throw 'AWG source correction failed' }
       - name: Compare native baseline WireGuard-mode data path
         shell: pwsh
         run: |
@@ -136,6 +146,9 @@ jobs:
         shell: pwsh
         run: |
           Push-Location upstream-amnezia
-          go test -mod=readonly -count=1 -v -run '^TestAWGDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)
+          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
+          Pop-Location
+ github.com/amnezia-vpn/amneziawg-go/v3/device
           if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
           Pop-Location
