@@ -5,7 +5,6 @@ package engine
 import (
  "context"
  "errors"
- "os"
  "path/filepath"
  "strings"
  "time"
@@ -15,6 +14,7 @@ import (
  "golang.org/x/sys/windows/svc/mgr"
  "securetunnel/windows/internal/lifecycle"
  "securetunnel/windows/internal/profile"
+ "securetunnel/windows/internal/staging"
 )
 const wgServiceName="WireGuardTunnel$SecureTunnelWG"
 // WireGuard uses the official WireGuard for Windows tunnel service, not AWG.
@@ -36,16 +36,14 @@ type WireGuard struct{
  stopping bool
 }
 func NewWireGuard(binary,digest,configPath string,probe Probe,failure Failure)(*WireGuard,error){
- if probe==nil||failure==nil||!filepath.IsAbs(configPath)||filepath.Clean(configPath)!=configPath||filepath.Base(configPath)!="SecureTunnelWG.conf"{return nil,errors.New("invalid WireGuard construction")}
+ if probe==nil||failure==nil||!filepath.IsAbs(configPath)||filepath.Clean(configPath)!=configPath||filepath.Base(configPath)!="SecureTunnelWG.conf.dpapi"{return nil,errors.New("invalid WireGuard construction")}
  if e:=VerifyBinary(binary,digest);e!=nil{return nil,e}
  w:=&WireGuard{binary:binary,digest:digest,configPath:configPath,probe:probe,failure:failure,serviceName:wgServiceName,engineName:"WireGuard",serviceArgs:[]string{"/tunnelservice",configPath}}
  w.validate=w.checkConfig
  if e:=w.validate();e!=nil{return nil,e};return w,nil
 }
 func(w *WireGuard)checkConfig()error{
- info,e:=os.Lstat(w.configPath)
- if e!=nil||!info.Mode().IsRegular()||info.Size()<=0||info.Size()>profile.MaxSize{return errors.New("invalid staged WireGuard config")}
- b,e:=os.ReadFile(w.configPath);if e!=nil{return errors.New("staged config unavailable")}
+ b,e:=staging.Read(w.configPath);if e!=nil{return errors.New("staged config unavailable")}
  defer func(){for i:=range b{b[i]=0}}()
  p,e:=profile.ParseWire(string(b),false);if e!=nil||p.Engine()!="WireGuard"{return errors.New("invalid ordinary WireGuard config")}
  return nil

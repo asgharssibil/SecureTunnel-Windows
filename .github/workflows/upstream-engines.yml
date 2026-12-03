@@ -107,14 +107,67 @@ jobs:
           go build -mod=readonly -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
           if ($LASTEXITCODE -ne 0) { throw 'switch engine build failed' }
           Pop-Location
-      - name: Switch native AWG and sing-box TUN through lifecycle manager
+      - name: Install official signed WireGuard 1.1.1 on ephemeral runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $PWD 'wireguard-amd64-1.1.1.msi'
+          Invoke-WebRequest https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi -OutFile $msi
+          $sig = Get-AuthenticodeSignature $msi
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'WireGuard') { throw 'WireGuard MSI publisher verification failed' }
+          Get-FileHash $msi -Algorithm SHA256
+          $process = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart', 'DO_NOT_LAUNCH=1') -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "WireGuard install failed: $($process.ExitCode)" }
+          $exe = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
+          if (!(Test-Path $exe)) { throw 'WireGuard binary missing' }
+          $sig = Get-AuthenticodeSignature $exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'WireGuard') { throw 'WireGuard binary publisher verification failed' }
+          Get-FileHash $exe -Algorithm SHA256
+          "ST_TEST_WG_HOST=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Switch native AWG WireGuard and sing-box TUN through lifecycle manager
         shell: pwsh
         run: |
           $env:ST_TEST_AWG_HOST = (Resolve-Path .\SecureTunnel.AWG.exe).Path
           $env:ST_TEST_AWG_DLL = (Resolve-Path .\tunnel.dll).Path
           $env:ST_TEST_SING_BOX = (Resolve-Path .\sing-box.exe).Path
           $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
-          go test -v -count=1 -timeout=8m -run '^TestNativeEngineSwitch$' ./internal/engine
+          if (!(Test-Path $env:ST_TEST_WG_HOST)) { throw 'WireGuard not provisioned' }
+          go test -v -count=1 -timeout=8m -run '^TestNativeEngineSwitch ./internal/engine
+          if ($LASTEXITCODE -ne 0) { throw 'Native switching test failed' }
+  awg-peer:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch pinned AWG source
+        shell: pwsh
+        run: |
+          git init upstream-amnezia
+          git -C upstream-amnezia remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
+          git -C upstream-amnezia fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
+          if ($LASTEXITCODE -ne 0) { throw 'AWG source fetch failed' }
+          git -C upstream-amnezia checkout --detach FETCH_HEAD
+          if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG revision mismatch' }
+      - name: Apply reproducible AWG transport padding correction
+        shell: pwsh
+        run: |
+          python scripts/patch-awg-core.py upstream-amnezia
+          if ($LASTEXITCODE -ne 0) { throw 'AWG source correction failed' }
+      - name: Compare native baseline WireGuard-mode data path
+        shell: pwsh
+        run: |
+          Push-Location upstream-amnezia
+          go test -mod=readonly -count=1 -v -run '^TestTwoDevicePing$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          if ($LASTEXITCODE -ne 0) { throw 'Native baseline peer data path failed' }
+          Pop-Location
+      - name: Verify actual AWG encrypted peer traffic with native protocol options
+        shell: pwsh
+        run: |
+          Push-Location upstream-amnezia
+          go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)$' github.com/amnezia-vpn/amneziawg-go/v3/device
+          if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
+          Pop-Location
+ ./internal/engine
           if ($LASTEXITCODE -ne 0) { throw 'Native switching test failed' }
   awg-peer:
     runs-on: windows-2022

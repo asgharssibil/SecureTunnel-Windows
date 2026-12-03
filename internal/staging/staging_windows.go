@@ -16,7 +16,8 @@ func validatePath(path string)error{
 func Create(path string,data []byte)error{
  if e:=validatePath(path);e!=nil{return e}
  if len(data)==0||len(data)>limit{return errors.New("invalid staging payload")}
- cipher,e:=storage.ProtectMachine(data);if e!=nil{return e}
+ var cipher []byte;var e error
+ if filepath.Base(path)=="SecureTunnelWG.conf.dpapi"{cipher,e=storage.ProtectWireGuard(data)}else{cipher,e=storage.ProtectMachine(data)};if e!=nil{return e}
  sd,e:=windows.SecurityDescriptorFromString(dacl);if e!=nil{return errors.New("staging ACL failed")}
  sa:=windows.SecurityAttributes{Length:uint32(unsafe.Sizeof(windows.SecurityAttributes{})),SecurityDescriptor:sd}
  p,e:=windows.UTF16PtrFromString(path);if e!=nil{return errors.New("invalid staging path")}
@@ -48,6 +49,7 @@ func Read(path string)([]byte,error){
  f:=os.NewFile(uintptr(h),path);if f==nil{windows.CloseHandle(h);return nil,errors.New("staged profile unavailable")};defer f.Close()
  if e=checkHandle(h);e!=nil{return nil,e}
  b,e:=io.ReadAll(io.LimitReader(f,16_000_001));if e!=nil||len(b)>16_000_000{return nil,errors.New("staged profile read failed")}
- raw,e:=storage.Unprotect(b);if e!=nil||len(raw)>limit{return nil,errors.New("staged profile decryption failed")}
+ var raw []byte
+ if filepath.Base(path)=="SecureTunnelWG.conf.dpapi"{raw,e=storage.UnprotectWireGuard(b)}else{raw,e=storage.Unprotect(b)};if e!=nil||len(raw)>limit{return nil,errors.New("staged profile decryption failed")}
  return raw,nil
 }

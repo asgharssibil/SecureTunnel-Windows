@@ -37,7 +37,7 @@ type switchTestFactory struct {
  builders map[string]func()(lifecycle.Engine,error)
 }
 func(f *switchTestFactory)Validate(_ context.Context,p lifecycle.Profile)error{
- if (p.ID!="awg"||p.Engine!="AmneziaWG")&&(p.ID!="proxy"||p.Engine!="sing-box"){return errors.New("unexpected test profile")}
+ if (p.ID!="awg"||p.Engine!="AmneziaWG")&&(p.ID!="proxy"||p.Engine!="sing-box")&&(p.ID!="wg"||p.Engine!="WireGuard"){return errors.New("unexpected test profile")}
  return nil
 }
 func(f *switchTestFactory)New(p lifecycle.Profile)(lifecycle.Engine,error){
@@ -64,7 +64,7 @@ func waitAdapterGone(ctx context.Context,name string)error{
 func TestNativeEngineSwitch(t *testing.T){
  host,dll,sing:=os.Getenv("ST_TEST_AWG_HOST"),os.Getenv("ST_TEST_AWG_DLL"),os.Getenv("ST_TEST_SING_BOX")
  if host==""||dll==""||sing==""{t.Skip("both actual native engines not provisioned")}
- for _,name:=range []string{"SecureTunnelAWG","SecureTunnelSwitchTest"}{
+ for _,name:=range []string{"SecureTunnelAWG","SecureTunnelSwitchTest","SecureTunnelWG"}{
   if _,e:=net.InterfaceByName(name);e==nil{t.Fatal("reserved adapter already exists")}
  }
  priv,e:=ecdh.X25519().GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
@@ -73,6 +73,8 @@ func TestNativeEngineSwitch(t *testing.T){
  stage:=filepath.Join(t.TempDir(),"switch.dpapi")
  if e=staging.Create(stage,[]byte(raw));e!=nil{t.Fatal("encrypted staging failed",e)}
  defer os.Remove(stage)
+ wgPath:=os.Getenv("ST_TEST_WG_HOST");var wgStage string
+ if wgPath!=""{wgStage=filepath.Join(t.TempDir(),"SecureTunnelWG.conf.dpapi");wgRaw:=fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 198.18.1.1/32\n[Peer]\nPublicKey = %s\nAllowedIPs = 198.18.1.2/32\nEndpoint = 192.0.2.1:51821\n",base64.StdEncoding.EncodeToString(priv.Bytes()),base64.StdEncoding.EncodeToString(peer.PublicKey().Bytes()));if e=staging.Create(wgStage,[]byte(wgRaw));e!=nil{t.Fatal("WG staging failed",e)};defer os.Remove(wgStage)}
  // No public traffic: route only the benchmark /32 into a reject outbound.
  // The TUN probe verifies an actual OS route, not a successful remote tunnel.
  config:=`{"log":{"disabled":true},"inbounds":[{"type":"tun","tag":"tun","interface_name":"SecureTunnelSwitchTest","address":["198.19.0.1/30"],"route_address":["198.19.0.2/32"],"auto_route":true,"strict_route":false,"dns_mode":"disabled","stack":"mixed"}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rules":[{"inbound":"tun","action":"reject"}],"final":"direct","auto_detect_interface":true}}`
@@ -84,18 +86,22 @@ func TestNativeEngineSwitch(t *testing.T){
  fail:=func(g uint64){go manager.ReportFailure(g)}
  awgProbe:=func(c context.Context,_ uint64)error{
   if e:=waitAdapterGone(c,"SecureTunnelSwitchTest");e!=nil{return e}
+  if e:=waitAdapterGone(c,"SecureTunnelWG");e!=nil{return e}
   return routeReady(c,"SecureTunnelAWG",netip.MustParseAddr("198.18.0.2"))
  }
  proxyProbe:=func(c context.Context,_ uint64)error{
   if e:=waitAdapterGone(c,"SecureTunnelAWG");e!=nil{return e}
+  if e:=waitAdapterGone(c,"SecureTunnelWG");e!=nil{return e}
   return routeReady(c,"SecureTunnelSwitchTest",netip.MustParseAddr("198.19.0.2"))
  }
  hostHash,dllHash:=testDigest(t,host),testDigest(t,dll)
  factory.builders["awg"]=func()(lifecycle.Engine,error){return NewAmneziaWG(host,hostHash,dll,dllHash,stage,awgProbe,fail)}
  factory.builders["proxy"]=func()(lifecycle.Engine,error){return NewSingBox(sing,os.Getenv("ST_TEST_SING_BOX_SHA256"),config,proxyProbe,fail)}
+ if wgPath!=""{wgHash:=testDigest(t,wgPath);factory.builders["wg"]=func()(lifecycle.Engine,error){return NewWireGuard(wgPath,wgHash,wgStage,func(c context.Context,_ uint64)error{if e:=waitAdapterGone(c,"SecureTunnelAWG");e!=nil{return e};if e:=waitAdapterGone(c,"SecureTunnelSwitchTest");e!=nil{return e};return routeReady(c,"SecureTunnelWG",netip.MustParseAddr("198.18.1.2"))},fail)}}
  defer func(){if e:=manager.Disconnect(false);e!=nil{t.Error("native switch cleanup failed",e)}}()
  ctx,cancel:=context.WithTimeout(context.Background(),5*time.Minute);defer cancel()
  profiles:=[]lifecycle.Profile{{ID:"awg",Engine:"AmneziaWG"},{ID:"proxy",Engine:"sing-box"},{ID:"awg",Engine:"AmneziaWG"},{ID:"proxy",Engine:"sing-box"}}
+ if wgPath!=""{profiles=[]lifecycle.Profile{{ID:"awg",Engine:"AmneziaWG"},{ID:"wg",Engine:"WireGuard"},{ID:"proxy",Engine:"sing-box"},{ID:"awg",Engine:"AmneziaWG"},{ID:"proxy",Engine:"sing-box"},{ID:"wg",Engine:"WireGuard"},{ID:"awg",Engine:"AmneziaWG"}}}
  for i,p:=range profiles{
   if e=manager.Switch(ctx,p);e!=nil{t.Fatalf("native transition %d (%s) failed: %v; state=%+v",i,p.Engine,e,manager.Status())}
   s:=manager.Status()
@@ -108,5 +114,5 @@ func TestNativeEngineSwitch(t *testing.T){
   c,stop:=context.WithTimeout(ctx,15*time.Second)
   e=waitAdapterGone(c,name);stop();if e!=nil{t.Fatal(e)}
  }
- t.Log("Native AWG -> sing-box -> AWG -> sing-box route switching and cleanup passed; test-only guard, no remote VPN")
+ t.Log("Native scoped engine route switching and cleanup passed; test-only guard, no remote VPN")
 }
