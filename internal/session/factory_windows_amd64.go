@@ -26,6 +26,7 @@ type Factory struct{
  root string
  plans map[string]Plan
  probe ProbeFor
+ dataProbe ProbeFor
  failure engine.Failure
 }
 // NewFactory snapshots a trusted registry. Replacing the registry requires
@@ -39,6 +40,12 @@ func NewFactory(b Binaries,root string,plans []Plan,probe ProbeFor,fail engine.F
   f.plans[p.target.ID]=p
  }
  return f,nil
+}
+// NewDataVerifiedFactory supplies a distinct authenticated transfer probe.
+// The initial probe still checks local route readiness while the guard holds.
+func NewDataVerifiedFactory(b Binaries,root string,plans []Plan,route,data ProbeFor,fail engine.Failure)(*Factory,error){
+ if data==nil{return nil,errors.New("missing data path probe")}
+ f,e:=NewFactory(b,root,plans,route,fail);if e!=nil{return nil,e};f.dataProbe=data;return f,nil
 }
 func(f *Factory)Lookup(id string)(lifecycle.Profile,error){
  p,ok:=f.plans[id];if !ok{return lifecycle.Profile{},errors.New("profile unavailable")};return p.target,nil
@@ -63,7 +70,12 @@ func(f *Factory)New(p lifecycle.Profile)(lifecycle.Engine,error){
  probe:=f.probe(v);if probe==nil{return nil,errors.New("missing data path verifier")}
  // New is called before Hold. Do not start a child, create a service, or
  // write a config until Start executes under the manager's guard.
- return &prepared{plan:v,root:f.root,bins:f.bins,probe:probe,fail:f.failure},nil
+ base:=&prepared{plan:v,root:f.root,bins:f.bins,probe:probe,fail:f.failure}
+ if f.dataProbe!=nil{
+  data:=f.dataProbe(v);if data==nil{return nil,errors.New("missing data path verifier")}
+  return &dataVerified{prepared:base,data:data},nil
+ }
+ return base,nil
 }
 type prepared struct{
  mu sync.Mutex
@@ -73,6 +85,7 @@ type prepared struct{
  probe engine.Probe
  fail engine.Failure
  active lifecycle.Engine
+ generation uint64
  dir,file string
 }
 func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)error{
@@ -97,7 +110,7 @@ func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)err
  default:return errors.New("unknown engine")
  }
  if e!=nil{return e}
- return p.active.Start(ctx,target,g)
+ if e=p.active.Start(ctx,target,g);e!=nil{return e};p.generation=g;return nil
 }
 func(p *prepared)Verify(ctx context.Context)error{
  p.mu.Lock();defer p.mu.Unlock()
@@ -118,3 +131,13 @@ func(p *prepared)Stop(ctx context.Context)error{
 }
 var _ lifecycle.Factory=(*Factory)(nil)
 var _ lifecycle.Engine=(*prepared)(nil)
+
+// This optional interface is implemented only for the factory constructed
+// with a genuine second-phase verifier. No fallback to a route-only probe.
+type dataVerified struct{*prepared;data engine.Probe}
+func(p *dataVerified)VerifyDataPath(ctx context.Context)error{
+ p.mu.Lock();defer p.mu.Unlock()
+ if p.active==nil||p.generation==0{return errors.New("engine unavailable")}
+ return p.data(ctx,p.generation)
+}
+var _ lifecycle.DataPathVerifier=(*dataVerified)(nil)

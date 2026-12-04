@@ -35,3 +35,10 @@ func(m *Manager)Shutdown()error{
  if m.current==nil&&m.Status().State==Disconnected{return nil}
  return m.disconnectLocked(m.mode==Off)
 }
+
+// NewDataVerifiedManager requires the data-transfer verifier for every
+// engine. System-wide guard qualification remains a separate prerequisite;
+// this constructor does not certify a scoped WFP adapter as global.
+func NewDataVerifiedManager(ctx context.Context,g Guard,f Factory,timeout time.Duration,mode KillMode)(*Manager,error){
+ m,e:=NewWithMode(ctx,g,f,timeout,mode);if e!=nil{return nil,e};m.requireDataPath=true;return m,nil
+}

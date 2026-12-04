@@ -36,6 +36,10 @@ type Engine interface {
  Verify(context.Context) error
  Stop(context.Context) error
 }
+// DataPathVerifier checks actual authenticated payload transfer only after
+// the tunnel permit is installed. A route-ready probe alone is insufficient
+// for a qualified production session.
+type DataPathVerifier interface{VerifyDataPath(context.Context)error}
 type Factory interface {
  Validate(context.Context, Profile) error
  New(Profile) (Engine,error)
@@ -49,6 +53,7 @@ type Manager struct {
  factory Factory
  timeout time.Duration
  mode KillMode
+ requireDataPath bool
 }
 func New(g Guard,f Factory,timeout time.Duration)(*Manager,error){
  if g==nil || f==nil || timeout<=0 {return nil,errors.New("guard, factory and positive timeout required")}
@@ -70,6 +75,7 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  if err:=m.invoke(func(c context.Context)error{return m.factory.Validate(c,p)});err!=nil{return errors.New("target validation failed")}
  replacement,err:=m.factory.New(p)
  if err!=nil||replacement==nil{return errors.New("engine unavailable")}
+ if _,ok:=replacement.(DataPathVerifier);m.requireDataPath&&!ok{return errors.New("authenticated data-path verifier required")}
  if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});err!=nil{
   return m.protectionFailure("GUARD_HOLD_FAILED")
  }
@@ -91,6 +97,9 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
   // Off means no persistent connected-session block. Keep the temporary
   // transition hold until start and policy readback succeeded.
   if err=m.invoke(m.guard.Release);err!=nil{return m.reholdAbort("GUARD_RELEASE_FAILED")}
+ }
+ if v,ok:=replacement.(DataPathVerifier);ok{
+  if err=m.invoke(v.VerifyDataPath);err!=nil{return m.reholdAbort("DATA_PATH_VERIFICATION_FAILED")}
  }
  m.publish(Connected,"",p);return nil
 }
@@ -157,8 +166,11 @@ func(m *Manager) CheckCurrent(generation uint64)bool{
    _=m.reholdAbort("GUARD_POLICY_LOST");return false
   }
  }
- if e:=m.invoke(m.current.Verify);e==nil{return true}
- _=m.reholdAbort("DATA_PATH_LOST");return false
+ if e:=m.invoke(m.current.Verify);e!=nil{_=m.reholdAbort("DATA_PATH_LOST");return false}
+ if v,ok:=m.current.(DataPathVerifier);ok{
+  if e:=m.invoke(v.VerifyDataPath);e!=nil{_=m.reholdAbort("DATA_PATH_LOST");return false}
+ }
+ return true
 }
 // Monitor is intentionally not started by the incomplete production service.
 // It detects an unverified path even while the engine process remains alive.
