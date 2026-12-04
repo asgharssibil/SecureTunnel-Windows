@@ -36,7 +36,7 @@ jobs:
         run: |
           $env:ST_TEST_SING_BOX = (Resolve-Path .\sing-box.exe).Path
           $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
-          go test -v ./internal/engine -run '^TestUpstream(SingBoxCheck|EncryptedTraffic|VLESSPolicy|ExtraProxyPolicies)$' -count=1
+          go test -v ./internal/engine -run '^TestUpstream(SingBoxCheck|EncryptedTraffic|VLESSPolicy|ExtraProxyPolicies|SplitPolicy)$' -count=1
           if ($LASTEXITCODE -ne 0) { throw 'adapter validation failed' }
   amnezia:
     runs-on: windows-2022
