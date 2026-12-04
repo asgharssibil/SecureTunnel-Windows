@@ -54,6 +54,10 @@ func CompileVLESS(raw string,resolved, dns netip.Addr)(string,error){
   if q.Has("path")||q.Has("host")||q.Get("serviceName")==""{return "",bad};out["transport"]=map[string]any{"type":"grpc","service_name":q.Get("serviceName")}
  default:return "",bad
  }
+ return compileProxyPolicy(out,dns)
+}
+func compileProxyPolicy(out map[string]any,dns netip.Addr)(string,error){
+ if !validUnicast(dns){return "",errors.New("invalid tunnel DNS")}
  // DNS is sent through the same proxy. No direct fallback, user-supplied
  // routes, controller ports, scripts, local file paths, or remote rulesets.
  cfg:=map[string]any{
@@ -63,6 +67,6 @@ func CompileVLESS(raw string,resolved, dns netip.Addr)(string,error){
   "outbounds":[]any{out},
   "route":map[string]any{"auto_detect_interface":true,"final":"proxy","rules":[]any{map[string]any{"port":53,"action":"hijack-dns"}}},
  }
- b,e:=json.Marshal(cfg);if e!=nil{return "",bad};return string(b),nil
+ b,e:=json.Marshal(cfg);if e!=nil{return "",errors.New("policy encoding failed")};return string(b),nil
 }
 func validUnicast(a netip.Addr)bool{return a.IsValid()&&!a.IsUnspecified()&&!a.IsMulticast()&&!a.IsLoopback()&&!a.IsLinkLocalUnicast()&&!a.Is4In6()&&a.Zone()==""}

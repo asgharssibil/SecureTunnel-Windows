@@ -7,3 +7,5 @@ Scoped live policy loss and journal recovery now passed (47307310559). New async
 All three workflows passed at b9a136d. Added per-request named-pipe token verification and authenticated dispatcher transport, awaiting CI. SCM still exposes only development status; actual network backend not qualified. Generic named-pipe DACL writes and installed server binary trust require further review; no production connection controls or global kill switch claim.
 
 Authenticated pipe positive test failed with default anonymous client. Corrected test client to Identification and retained anonymous/wrong SID denial tests. Await SCM test and token auth verification.
+
+Authenticated pipe and service tests passed at 705336d. Added five strict proxy link compilers and single-peer numeric endpoint binding; native checks pending. Unsupported variants, raw JSON privileged execution, multi-peer endpoint policies and complete global guard/installer integration remain blocked.
