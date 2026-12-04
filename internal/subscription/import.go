@@ -22,8 +22,10 @@ func(c Candidate)GoString()string{return c.String()}
 type Result struct{ Candidates []Candidate; Skipped int }
 func SourceURL(raw string)(*url.URL,error){
  u,e:=url.Parse(raw)
- if e!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Opaque!=""||u.Fragment!=""{return nil,errors.New("invalid HTTPS subscription source")}
+ if e!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil||u.Opaque!=""{return nil,errors.New("invalid HTTPS subscription source")}
  if p:=u.Port();p!=""{n,e:=strconv.ParseUint(p,10,16);if e!=nil||n==0{return nil,errors.New("invalid source port")}}
+ // Subscription fragments are display labels, never HTTP request data.
+ u.Fragment="";u.RawFragment=""
  return u,nil
 }
 func decode(s string)([]byte,bool){

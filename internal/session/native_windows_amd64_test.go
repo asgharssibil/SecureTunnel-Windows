@@ -55,11 +55,11 @@ func TestNativeSessionFactory(t *testing.T){
   }
  }}
  scope,e:=os.Executable();if e!=nil{t.Fatal(e)}
- keys,e:=guard.NewKeys();if e!=nil{t.Fatal(e)}
+ keys,e:=guard.NewDualKeys();if e!=nil{t.Fatal(e)}
  // Scope is ONLY this test executable. Native transport processes are not
  // globally blocked. This proves factory/lifecycle integration, not VPN
  // leak protection or data transfer to a remote peer.
- g,e:=guard.NewScoped(dll,digest(t,dll),scope,keys,func(context.Context,lifecycle.Profile)(*guard.Endpoint,error){return nil,nil},func(_ context.Context,p lifecycle.Profile)(guard.Identity,error){
+ g,e:=guard.NewDualScoped(dll,digest(t,dll),scope,keys,func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},func(_ context.Context,p lifecycle.Profile)(guard.Identity,error){
   n,e:=net.InterfaceByName(names[indexFor(p)]);if e!=nil{return guard.Identity{},e};return guard.Interface(uint32(n.Index))
  });if e!=nil{t.Fatal(e)}
  defer func(){if e:=g.Release(context.Background());e!=nil{t.Error(e)}}()

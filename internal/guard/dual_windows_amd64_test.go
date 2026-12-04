@@ -1,0 +1,36 @@
+//go:build windows && amd64
+package guard
+import("context";"net";"net/netip";"os";"path/filepath";"testing";"time";"securetunnel/windows/internal/lifecycle")
+func TestNativeDualGuard(t *testing.T){
+ dll,digest:=os.Getenv("ST_TEST_WFP_DLL"),os.Getenv("ST_TEST_WFP_SHA256")
+ if dll==""||digest==""{t.Skip("native DLL unavailable")}
+ scope,e:=os.Executable();if e!=nil{t.Fatal(e)}
+ path:=filepath.Join(t.TempDir(),"wfp-policy-v2.dpapi")
+ k,e:=CreateDualJournal(path,scope);if e!=nil{t.Fatal(e)}
+ if read,e:=ReadDualJournal(path,scope);e!=nil||read!=k{t.Fatal("V2 journal mismatch",e)}
+ tcp,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer tcp.Close()
+ addr:=netip.MustParseAddrPort(tcp.Addr().String())
+ udp,e:=net.ListenUDP("udp4",net.UDPAddrFromAddrPort(addr));if e!=nil{t.Fatal(e)};defer udp.Close()
+ var loop Identity
+ for _,i:=range mustInterfaces(t){if i.Flags&net.FlagLoopback!=0{loop,e=Interface(uint32(i.Index));if e==nil{break}}}
+ if loop.LUID==0{t.Fatal("no loopback identity")}
+ ep:=func(context.Context,lifecycle.Profile)(*DualEndpoint,error){return &DualEndpoint{Address:addr,Transports:TransportTCP|TransportUDP,Physical:loop},nil}
+ tun:=func(context.Context,lifecycle.Profile)(Identity,error){return loop,nil}
+ g,e:=NewDualScoped(dll,digest,scope,k,ep,tun);if e!=nil{t.Fatal(e)}
+ ctx:=context.Background()
+ defer func(){if e:=g.Release(ctx);e!=nil{t.Error(e)}}()
+ tryTCP:=func()bool{c,e:=net.DialTimeout("tcp4",addr.String(),300*time.Millisecond);if e!=nil{return false};c.Close();return true}
+ tryUDP:=func(token byte)bool{
+  c,e:=net.DialUDP("udp4",nil,net.UDPAddrFromAddrPort(addr));if e!=nil{return false};defer c.Close()
+  if _,e=c.Write([]byte{token});e!=nil{return false}
+  _=udp.SetReadDeadline(time.Now().Add(300*time.Millisecond));b:=make([]byte,1);n,_,e:=udp.ReadFromUDP(b);return e==nil&&n==1&&b[0]==token
+ }
+ if !tryTCP()||!tryUDP(1){t.Fatal("baseline failed")}
+ if e=g.Hold(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
+ if !tryTCP()||!tryUDP(2){t.Fatal("dual endpoint not permitted")}
+ recovered,e:=RecoverDualScoped(ctx,dll,digest,scope,path,ep,tun);if e!=nil{t.Fatal(e)}
+ if tryTCP()||tryUDP(3){t.Fatal("recovery kept endpoint open")}
+ if e=recovered.Release(ctx);e!=nil{t.Fatal(e)}
+ if !tryTCP()||!tryUDP(4){t.Fatal("release failed")}
+}
+func mustInterfaces(t *testing.T)[]net.Interface{t.Helper();v,e:=net.Interfaces();if e!=nil{t.Fatal(e)};return v}
