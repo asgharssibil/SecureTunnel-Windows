@@ -25,9 +25,13 @@ func HandleCommand(r io.Reader,dispatch func(Request)Response)Response{
  if req.Operation=="status"&&req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
  return dispatch(req)
 }
+func DevelopmentDispatch(req Request)Response{
+ switch req.Operation{case "status":return DevelopmentStatus();case "connect","disconnect","switch":return badResponse("NETWORK_BACKEND_NOT_READY");default:return badResponse("UNSUPPORTED_OPERATION")}
+}
 func Handle(r io.Reader,status func()Response)Response{
  return HandleCommand(r,func(req Request)Response{
-  switch req.Operation{case "status":return status();case "connect","disconnect","switch":return badResponse("NETWORK_BACKEND_NOT_READY");default:return badResponse("UNSUPPORTED_OPERATION")}
+  if req.Operation=="status"{return status()}
+  return DevelopmentDispatch(req)
  })
 }
 func Write(w io.Writer,v Response)error{

@@ -8,7 +8,7 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
  status<-svc.Status{State:svc.StartPending,WaitHint:5000}
  l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{return true,1}
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
- done:=make(chan error,1);go func(){done<-control.Serve(ctx,l,control.DevelopmentStatus)}()
+ done:=make(chan error,1);go func(){done<-control.ServeCommands(ctx,l,s.userSID,control.DevelopmentDispatch)}()
  running:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
  status<-running
  for{select{

@@ -17,7 +17,25 @@ func Listen(name,userSID string)(net.Listener,error){
  d,e:=Descriptor(userSID);if e!=nil{return nil,e}
  return winio.ListenPipe(name,&winio.PipeConfig{SecurityDescriptor:d,InputBufferSize:4096,OutputBufferSize:4096})
 }
+// ServeCommands authenticates the actual token on every read request,
+// before invoking any dispatcher. The enrolled SID is installer-selected.
+// Administrators can manage SCM, but another account cannot issue commands
+// merely because it has administrator group access to the pipe.
+func ServeCommands(ctx context.Context,l net.Listener,userSID string,dispatch func(Request)Response)error{
+ if _,e:=Descriptor(userSID);e!=nil||dispatch==nil{_ = l.Close();return errors.New("invalid control server configuration")}
+ return serve(ctx,l,func(c net.Conn)Response{
+  return HandleCommand(c,func(req Request)Response{
+   if !authenticatePipe(c,userSID){return badResponse("ACCESS_DENIED")}
+   return dispatch(req)
+  })
+ })
+}
+// Legacy status-only wrapper, used by the original transport test.
+// The SCM host uses ServeCommands with per-request token verification.
 func Serve(ctx context.Context,l net.Listener,status func()Response)error{
+ return serve(ctx,l,func(c net.Conn)Response{return Handle(c,status)})
+}
+func serve(ctx context.Context,l net.Listener,handle func(net.Conn)Response)error{
  var wg sync.WaitGroup
  stop:=make(chan struct{});defer close(stop)
  go func(){select{case <-ctx.Done():_ = l.Close();case <-stop:}}()
@@ -28,7 +46,7 @@ func Serve(ctx context.Context,l net.Listener,status func()Response)error{
   select{case slots<-struct{}{}:default:_=c.Close();continue}
   wg.Add(1);go func(c net.Conn){defer wg.Done();defer func(){<-slots}();defer c.Close()
    _=c.SetDeadline(time.Now().Add(3*time.Second))
-   _=Write(c,Handle(c,status))
+   _=Write(c,handle(c))
   }(c)
  }
 }
