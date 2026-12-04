@@ -17,7 +17,11 @@ import(
 )
 func pipeRequest(t *testing.T,ctx context.Context,name string,req Request)Response{
  t.Helper()
- c,e:=winio.DialPipeContext(ctx,name);if e!=nil{t.Fatal(e)}
+ return pipeRequestLevel(t,ctx,name,req,winio.PipeImpLevelIdentification)
+}
+func pipeRequestLevel(t *testing.T,ctx context.Context,name string,req Request,level winio.PipeImpLevel)Response{
+ t.Helper()
+ c,e:=winio.DialPipeAccessImpLevel(ctx,name,windows.GENERIC_READ|windows.GENERIC_WRITE,level);if e!=nil{t.Fatal(e)}
  defer c.Close()
  _=c.SetDeadline(time.Now().Add(2*time.Second))
  if e=json.NewEncoder(c).Encode(req);e!=nil{t.Fatal(e)}
@@ -35,6 +39,7 @@ func TestAuthenticatedDispatcherPipe(t *testing.T){
  defer func(){c,stop:=context.WithTimeout(context.Background(),3*time.Second);defer stop();if e:=d.Close(c);e!=nil{t.Error(e)}}()
  done:=make(chan error,1)
  go func(){done<-ServeCommands(ctx,l,sid,d.Dispatch)}()
+ if v:=pipeRequestLevel(t,ctx,name,Request{Version:1,Operation:"status"},winio.PipeImpLevelAnonymous);v.ErrorCode!="ACCESS_DENIED"{t.Fatal("anonymous client accepted",v)}
  if v:=pipeRequest(t,ctx,name,Request{Version:1,Operation:"status"});v.ErrorCode!=""||v.Protection!="Unverified"||v.CanConnect{t.Fatal(v)}
  if v:=pipeRequest(t,ctx,name,Request{Version:1,Operation:"connect",ProfileID:testID});!v.Busy||v.ErrorCode!=""{t.Fatal(v)}
  select{case <-b.started:case <-ctx.Done():t.Fatal("command not started")}

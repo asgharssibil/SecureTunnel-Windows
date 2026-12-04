@@ -5,3 +5,5 @@ Development only. AWG S4 regression, native three-engine scoped route switching,
 Scoped live policy loss and journal recovery now passed (47307310559). New asynchronous command dispatcher is not enabled in the production service. Requires trusted profile provisioning, global guard qualification and actual integration. Sing-box transient traffic failure still under diagnostic retest.
 
 All three workflows passed at b9a136d. Added per-request named-pipe token verification and authenticated dispatcher transport, awaiting CI. SCM still exposes only development status; actual network backend not qualified. Generic named-pipe DACL writes and installed server binary trust require further review; no production connection controls or global kill switch claim.
+
+Authenticated pipe positive test failed with default anonymous client. Corrected test client to Identification and retained anonymous/wrong SID denial tests. Await SCM test and token auth verification.
