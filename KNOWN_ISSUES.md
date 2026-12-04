@@ -9,3 +9,5 @@ All three workflows passed at b9a136d. Added per-request named-pipe token verifi
 Authenticated pipe positive test failed with default anonymous client. Corrected test client to Identification and retained anonymous/wrong SID denial tests. Await SCM test and token auth verification.
 
 Authenticated pipe and service tests passed at 705336d. Added five strict proxy link compilers and single-peer numeric endpoint binding; native checks pending. Unsupported variants, raw JSON privileged execution, multi-peer endpoint policies and complete global guard/installer integration remain blocked.
+
+Development bundle assembly added; not a final installer. Service remains production-disabled, global WFP and license/signing/release qualification outstanding. CI artifact must not be presented as a working VPN installer.
