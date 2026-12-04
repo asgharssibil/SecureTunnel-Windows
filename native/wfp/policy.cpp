@@ -274,8 +274,8 @@ bool validDualKeys(const DualTunnelKeys& k){
  return true;
 }
 bool validDual(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
- if(!validDualKeys(k)||!scope||!*scope||transports>3||(ep==nullptr)!=(transports==0))return false;
- // The new path is intentionally executable-scoped during qualification.
+ if(!validDualKeys(k)||(scope&&!*scope)||transports>3||(ep==nullptr)!=(transports==0))return false;
+ // Null scope is reserved for the separate global ALE candidate.
  return validPolicy(k.base,ep,physical,tunnel);
 }
 DWORD DeleteDual(HANDLE h,const DualTunnelKeys& k){
@@ -286,10 +286,10 @@ DWORD DeleteDual(HANDLE h,const DualTunnelKeys& k){
 DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel,bool verify){
  if(!validDual(k,scope,ep,transports,physical,tunnel))return ERROR_INVALID_PARAMETER;
  const auto& base=k.base.base;
- Blob scoped,allowed;DWORD e=FwpmGetAppIdFromFileName0(scope,&scoped.p);if(e)return e;
+ Blob scoped,allowed;DWORD e=0;if(scope&&(e=FwpmGetAppIdFromFileName0(scope,&scoped.p)))return e;
  if(ep){
   if((e=FwpmGetAppIdFromFileName0(ep->executable,&allowed.p)))return e;
-  if(scoped.p->size!=allowed.p->size||memcmp(scoped.p->data,allowed.p->data,scoped.p->size))return ERROR_ACCESS_DENIED;
+  if(scope&&(scoped.p->size!=allowed.p->size||memcmp(scoped.p->data,allowed.p->data,scoped.p->size)))return ERROR_ACCESS_DENIED;
  }
  Session s;if((e=s.Open()))return e;
  Tx tx{s.h};
@@ -305,9 +305,10 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
   if(!present)return 0;
   return Add(s.h,base,id,layer,action,weight,c,n);
  };
- auto app=App(scoped.p);
- if((e=rule(base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,1,&app,1,true)))return e;
- if((e=rule(base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,&app,1,true)))return e;
+ FWPM_FILTER_CONDITION0 app{};if(scope)app=App(scoped.p);
+ UINT32 blockCount=scope?1u:0u;
+ if((e=rule(base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,1,&app,blockCount,true)))return e;
+ if((e=rule(base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,&app,blockCount,true)))return e;
  for(UINT32 bit=1;bit<=2;bit*=2){
   bool active=ep&&(transports&bit)!=0;
   FWPM_FILTER_CONDITION0 c[5]{};FWP_BYTE_ARRAY16 ip6{};UINT64 luid=0;
@@ -320,17 +321,20 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
   if((e=rule(id4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,15,c,5,active&&ep->family==AF_INET)))return e;
   if((e=rule(id6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,15,c,5,active&&ep->family==AF_INET6)))return e;
  }
- FWPM_FILTER_CONDITION0 tc[2]{};tc[0]=app;UINT64 tl=0;
- if(tunnel){tl=tunnel->luid.Value;tc[1]=InterfaceCondition(&tl);}
- if((e=rule(k.base.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,2,tunnel!=nullptr)))return e;
- if((e=rule(k.base.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,2,tunnel!=nullptr)))return e;
+ FWPM_FILTER_CONDITION0 tc[2]{};UINT32 count=0;UINT64 tl=0;
+ if(scope)tc[count++]=app;
+ if(tunnel){tl=tunnel->luid.Value;tc[count++]=InterfaceCondition(&tl);}
+ if((e=rule(k.base.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
+ if((e=rule(k.base.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
  return tx.Commit();
 }
 }
 DWORD ApplyDualTunnelPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ if(!scope||!*scope)return ERROR_INVALID_PARAMETER;
  return DualPolicy(k,scope,ep,transports,physical,tunnel,false);
 }
 DWORD VerifyDualTunnelPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ if(!scope||!*scope)return ERROR_INVALID_PARAMETER;
  return DualPolicy(k,scope,ep,transports,physical,tunnel,true);
 }
 DWORD RemoveDualTunnelPolicy(const DualTunnelKeys& k){
@@ -340,6 +344,14 @@ DWORD RemoveDualTunnelPolicy(const DualTunnelKeys& k){
  if((e=DeleteDual(s.h,k)))return e;
  if((e=FwpmSubLayerDeleteByKey0(s.h,&k.base.base.sublayer)))return e;
  return tx.Commit();
+}
+
+// Separate global ALE candidate; never called by SCM or the hosted CI.
+DWORD ApplyGlobalALECandidate(const DualTunnelKeys& k,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k,nullptr,ep,transports,physical,tunnel,false);
+}
+DWORD VerifyGlobalALECandidate(const DualTunnelKeys& k,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k,nullptr,ep,transports,physical,tunnel,true);
 }
 
 }

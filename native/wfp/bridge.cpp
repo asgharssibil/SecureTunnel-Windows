@@ -1,8 +1,8 @@
 #include "policy.h"
 #include <type_traits>
 
-// Narrow, x64 Windows ABI. Do not expose a global policy entry point from
-// this development bridge. All callers must supply a trusted executable scope.
+// Narrow, x64 Windows ABI. Scoped entry points require executable scope.
+// The distinct global ALE candidate remains unexported and is not used by SCM.
 // No file or network path is accepted from unprivileged IPC.
 static_assert(sizeof(st::TunnelKeys)==112,"unexpected GUID layout");
 static_assert(sizeof(st::InterfaceIdentity)==24,"unexpected interface layout");

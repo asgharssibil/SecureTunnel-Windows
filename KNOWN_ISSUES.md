@@ -19,3 +19,5 @@ Packaging succeeded at cd70b83; development artifact 15839690787 is not an insta
 490fbf4 native factory integration and package verified. New authenticated native command host, periodic monitoring, and protected registry await CI. Trusted bootstrap, directory ancestry, global/packet-layer WFP and split policies remain incomplete; no production service activation or final installer.
 
 Mode semantics and desktop command transport candidates added. Global firewall enforcement, trusted provisioning, full data-path and DNS leakage qualification and actual enablement of Connect remain outstanding. This is not yet a functioning production VPN.
+
+Global dual-transport ALE candidate is implemented but not exported or qualified. No global policy installed in CI. Actual per-packet egress, DNS/IPv6, boot/restart, established sockets, protected installer provisioning and safe recovery testing remain blockers. New provision pipe is not yet registered by SCM.
