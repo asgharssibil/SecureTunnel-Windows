@@ -11,3 +11,5 @@ Authenticated pipe positive test failed with default anonymous client. Corrected
 Authenticated pipe and service tests passed at 705336d. Added five strict proxy link compilers and single-peer numeric endpoint binding; native checks pending. Unsupported variants, raw JSON privileged execution, multi-peer endpoint policies and complete global guard/installer integration remain blocked.
 
 Development bundle assembly added; not a final installer. Service remains production-disabled, global WFP and license/signing/release qualification outstanding. CI artifact must not be presented as a working VPN installer.
+
+Run 47316187146 packaging failed because upstream AWG Windows uses README.md for MIT terms, not a LICENSE file. Corrected explicit pinned README copying and checks. New build pending; no installable release yet.

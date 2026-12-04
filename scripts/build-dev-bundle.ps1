@@ -23,13 +23,35 @@ if ((Get-AuthenticodeSignature (Join-Path $out 'wintun.dll')).Status -ne 'Valid'
 # Preserve upstream copyright and license text from the exact sources used.
 $notice = Join-Path $out 'ThirdParty'
 New-Item -ItemType Directory -Path $notice | Out-Null
-foreach ($item in @(@('upstream-amnezia','amnezia-windows'),@('patched-awg-core','amnezia-go'),@('upstream-switch-sing-box','sing-box'))) {
+# The pinned AWG Windows repository publishes its full MIT terms in
+# README.md, not a standalone LICENSE. Retain that exact original document.
+$awgSource = Join-Path $root 'upstream-amnezia'
+$awgRevision = git -C $awgSource rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $awgRevision -ne 'e90531d15802cb976773f3b63443bc281f738ca3') { throw 'AWG license source revision mismatch' }
+$awgReadme = Join-Path $awgSource 'README.md'
+$licenseText = Get-Content -LiteralPath $awgReadme -Raw
+foreach ($required in @('## License','MIT-licensed','Copyright (C) 2018-2021 WireGuard LLC.','Permission is hereby granted, free of charge','The above copyright notice and this permission notice','THE SOFTWARE IS PROVIDED "AS IS"')) {
+  if (!$licenseText.Contains($required)) { throw 'Pinned AWG README license text missing or changed' }
+}
+$awgNotice = Join-Path $notice 'amnezia-windows'
+New-Item -ItemType Directory -Path $awgNotice | Out-Null
+Copy-Item -LiteralPath $awgReadme -Destination (Join-Path $awgNotice 'README.md')
+Write-Output 'Verified pinned AmneziaWG Windows MIT license in README.md'
+foreach ($item in @(@('patched-awg-core','amnezia-go'),@('upstream-switch-sing-box','sing-box'))) {
   $dir = Join-Path $root $item[0]
   $target = Join-Path $notice $item[1]
   New-Item -ItemType Directory -Path $target | Out-Null
   $licenses = @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE|COPYRIGHT)(\.|$)' })
   if ($licenses.Count -eq 0) { throw "Missing upstream license: $($item[0])" }
-  foreach ($lic in $licenses) { Copy-Item $lic.FullName $target }
+  foreach ($lic in $licenses) { Copy-Item -LiteralPath $lic.FullName -Destination $target }
+}
+# Additional notices present in the pinned sing-box tree.
+foreach ($rel in @('common/ja3/LICENSE','common/windivert/assets/LICENSE.txt')) {
+  $src = Join-Path (Join-Path $root 'upstream-switch-sing-box') $rel
+  if (!(Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing pinned sing-box notice: $rel" }
+  $dst = Join-Path (Join-Path $notice 'sing-box') $rel
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+  Copy-Item -LiteralPath $src -Destination $dst
 }
 Copy-Item scripts/patch-awg-core.py (Join-Path $notice 'patch-awg-core.py')
 # Distribution/license review and corresponding-source availability are
