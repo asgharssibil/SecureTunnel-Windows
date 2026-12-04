@@ -109,3 +109,14 @@ func(v *Vault)Delete(ctx context.Context,id string)error{
   return errors.New("profile not found")
  })
 }
+
+// Selected returns only the explicitly requested candidate to the unprivileged
+// client. The service never opens the user vault or accepts a client file path.
+func(v *Vault)Selected(ctx context.Context,id string)(protocol,raw string,err error){
+ if !validID(id){return "","",errors.New("invalid profile ID")}
+ err=v.locked(ctx,func(d *disk)error{
+  for _,x:=range d.Entries{if x.ID==id{protocol,raw=x.Protocol,x.Raw;return nil}}
+  return errors.New("profile not found")
+ })
+ if err!=nil{return "","",err};return
+}
