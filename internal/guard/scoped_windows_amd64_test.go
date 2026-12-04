@@ -90,6 +90,13 @@ func TestNativeScopedGuardLifecycle(t *testing.T){
  if e=verifyTraffic(t,true,"commit",all...);e!=nil{t.Fatal(e)}
  old:=m.Status().Generation;p.ID="scope-b";if e=m.Switch(ctx,p);e!=nil{t.Fatal(e)}
  if m.ReportFailure(old){t.Fatal("retired generation changed protection")}
+ // Simulate an administrator removing the installed rules independently
+ // of the manager. The committed snapshot must detect the missing policy.
+ if e=g.Release(ctx);e!=nil{t.Fatal(e)}
+ if m.CheckCurrent(m.Status().Generation){t.Fatal("missing WFP policy accepted")}
+ if s:=m.Status();s.State!=lifecycle.Guarded||s.ErrorCode!="GUARD_POLICY_LOST"{t.Fatal(s)}
+ if e=verifyTraffic(t,false,"policy loss recovery",all...);e!=nil{t.Fatal(e)}
+ if e=m.Switch(ctx,p);e!=nil{t.Fatal(e)}
  if !m.ReportFailure(m.Status().Generation)||m.Status().State!=lifecycle.Guarded{t.Fatal("failure not guarded")}
  if e=verifyTraffic(t,false,"failure",all...);e!=nil{t.Fatal(e)}
  if e=m.Disconnect(true);e!=nil{t.Fatal(e)}

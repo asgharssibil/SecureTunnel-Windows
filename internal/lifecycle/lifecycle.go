@@ -26,6 +26,10 @@ type Guard interface {
  Commit(context.Context, Profile) error
  Release(context.Context) error
 }
+// GuardVerifier checks the live committed rules without changing them.
+// Implementations that enforce network protection must support this before
+// production use. Test-only guards may omit it.
+type GuardVerifier interface { VerifyCommitted(context.Context,Profile)error }
 // Stop must retire observers and data path synchronously. Verify checks actual routing.
 type Engine interface {
  Start(context.Context, Profile, uint64) error
@@ -66,7 +70,7 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  replacement,err:=m.factory.New(p)
  if err!=nil||replacement==nil{return errors.New("engine unavailable")}
  if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});err!=nil{
-  m.publish(Failed,"GUARD_HOLD_FAILED",Profile{});return errors.New("protection could not be established")
+  return m.protectionFailure("GUARD_HOLD_FAILED")
  }
  s:=Connecting;if m.current!=nil{s=Switching}
  generation:=m.next();m.publish(s,"",Profile{})
@@ -77,8 +81,26 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  m.current=replacement
  if err=m.invoke(func(c context.Context)error{return replacement.Start(c,p,generation)});err!=nil{return m.abort("ENGINE_START_FAILED")}
  if err=m.invoke(replacement.Verify);err!=nil{return m.abort("ROUTE_VERIFICATION_FAILED")}
- if err=m.invoke(func(c context.Context)error{return m.guard.Commit(c,p)});err!=nil{return m.abort("GUARD_COMMIT_FAILED")}
+ if err=m.invoke(func(c context.Context)error{return m.guard.Commit(c,p)});err!=nil{return m.reholdAbort("GUARD_COMMIT_FAILED")}
+ if v,ok:=m.guard.(GuardVerifier);ok{
+  if err=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});err!=nil{return m.reholdAbort("GUARD_READBACK_FAILED")}
+ }
  m.publish(Connected,"",p);return nil
+}
+// Reestablish a complete hold without any physical endpoint exception
+// before retiring a failed or unverified engine.
+func(m *Manager) reholdAbort(code string)error{
+ if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return m.protectionFailure(code+"_HOLD_FAILED")}
+ return m.abort(code)
+}
+// Protection is unknown: retire the engine best-effort, invalidate observers,
+// never claim Guarded and never release any residual WFP rules.
+func(m *Manager) protectionFailure(code string)error{
+ m.next();m.publish(Failed,code,Profile{})
+ if m.current!=nil{
+  if m.invoke(m.current.Stop)==nil{m.current=nil}else{code+="_CLEANUP_FAILED"}
+ }
+ m.publish(Failed,code,Profile{});return errors.New(code)
 }
 func(m *Manager) abort(code string)error{
  m.next()
@@ -90,14 +112,11 @@ func(m *Manager) ReportFailure(generation uint64)bool{
  m.operation.Lock();defer m.operation.Unlock()
  st:=m.Status()
  if st.Generation!=generation||st.State!=Connected{return false}
- if err:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{ID:st.ActiveID,Engine:st.Engine})});err!=nil{
- m.next();m.publish(Failed,"GUARD_HOLD_FAILED",Profile{});return true
- }
- _=m.abort("ENGINE_LOST");return true
+ _=m.reholdAbort("ENGINE_LOST");return true
 }
 func(m *Manager) Disconnect(release bool)error{
  m.operation.Lock();defer m.operation.Unlock()
- if err:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});err!=nil{m.publish(Failed,"GUARD_HOLD_FAILED",Profile{});return errors.New("protection unknown")}
+ if err:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});err!=nil{return m.protectionFailure("GUARD_HOLD_FAILED")}
  m.next();m.publish(Disconnecting,"",Profile{})
  if m.current!=nil{
  if err:=m.invoke(m.current.Stop);err!=nil{m.publish(Guarded,"ENGINE_STOP_FAILED",Profile{});return errors.New("engine cleanup failed")}
@@ -116,12 +135,14 @@ func(m *Manager) CheckCurrent(generation uint64)bool{
  m.operation.Lock();defer m.operation.Unlock()
  st:=m.Status()
  if st.Generation!=generation||st.State!=Connected||m.current==nil{return false}
- if e:=m.invoke(m.current.Verify);e==nil{return true}
  p:=Profile{ID:st.ActiveID,Engine:st.Engine}
- if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});e!=nil{
-  m.next();m.publish(Failed,"GUARD_HOLD_FAILED",Profile{});return false
+ if v,ok:=m.guard.(GuardVerifier);ok{
+  if e:=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});e!=nil{
+   _=m.reholdAbort("GUARD_POLICY_LOST");return false
+  }
  }
- _=m.abort("DATA_PATH_LOST");return false
+ if e:=m.invoke(m.current.Verify);e==nil{return true}
+ _=m.reholdAbort("DATA_PATH_LOST");return false
 }
 // Monitor is intentionally not started by the incomplete production service.
 // It detects an unverified path even while the engine process remains alive.

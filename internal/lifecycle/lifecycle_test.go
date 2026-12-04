@@ -20,7 +20,7 @@ func TestSwitchStress(t *testing.T){
  if i>0&&m.ReportFailure(s.Generation-1){t.Fatal("accepted retired observer")}}
  if len(f.events)!=599{t.Fatal(len(f.events))}
 }
-func TestGuardFailure(t *testing.T){m,f:=setup(t);if e:=m.Switch(context.Background(),a);e!=nil{t.Fatal(e)};f.events=nil;f.fail="hold";if m.Switch(context.Background(),b)==nil{t.Fatal("accepted failure")};if len(f.events)!=2||f.events[1]!="hold"||m.Status().State!=Failed{t.Fatal(f.events,m.Status())}}
+func TestGuardFailure(t *testing.T){m,f:=setup(t);if e:=m.Switch(context.Background(),a);e!=nil{t.Fatal(e)};f.events=nil;f.fail="hold";if m.Switch(context.Background(),b)==nil{t.Fatal("accepted failure")};if len(f.events)!=3||f.events[1]!="hold"||f.events[2]!="stop"||m.Status().State!=Failed{t.Fatal(f.events,m.Status())}}
 func TestVerificationFailure(t *testing.T){m,f:=setup(t);f.fail="verify";if m.Switch(context.Background(),a)==nil{t.Fatal("accepted failure")};s:=m.Status();if s.State!=Guarded||s.ActiveID!=""||s.ErrorCode!="ROUTE_VERIFICATION_FAILED"{t.Fatal(s)};for _,e:=range f.events{if e=="commit"||e=="release"{t.Fatal(e)}}}
 func TestConcurrent(t *testing.T){m,_:=setup(t);var wg sync.WaitGroup;for i:=0;i<40;i++{wg.Add(1);go func(){defer wg.Done();if e:=m.Switch(context.Background(),a);e!=nil{t.Error(e)}}()};wg.Wait();if m.Status().Generation!=40{t.Fatal(m.Status())}}
 func TestCurrentFailureAndDisconnect(t *testing.T){m,_:=setup(t);if m.Switch(context.Background(),a)!=nil{t.Fatal("switch")};if !m.ReportFailure(m.Status().Generation)||m.Status().State!=Guarded{t.Fatal(m.Status())};if m.Disconnect(false)!=nil||m.Status().State!=Guarded{t.Fatal(m.Status())};if m.Disconnect(true)!=nil||m.Status().State!=Disconnected{t.Fatal(m.Status())}}

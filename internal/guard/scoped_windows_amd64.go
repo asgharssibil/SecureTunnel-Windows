@@ -30,6 +30,9 @@ type Scoped struct{
  endpoints ResolveEndpoint
  tunnel ResolveTunnel
  mu sync.Mutex
+ committed lifecycle.Profile
+ committedEndpoint *Endpoint
+ committedTunnel *Identity
 }
 var iphelper=windows.NewLazySystemDLL("iphlpapi.dll")
 var indexToLuid=iphelper.NewProc("ConvertInterfaceIndexToLuid")
@@ -99,6 +102,7 @@ func(g *Scoped)applyChecked(ep *Endpoint,tunnel *Identity)error{
 func(g *Scoped)Hold(ctx context.Context,p lifecycle.Profile)error{
  g.mu.Lock();defer g.mu.Unlock()
  if e:=ctx.Err();e!=nil{return e}
+ g.committed=lifecycle.Profile{};g.committedEndpoint=nil;g.committedTunnel=nil
  // Block both address families before resolving any exception. Resolver is
  // required to be local/cached and must not perform unguarded DNS or network.
  if e:=g.applyChecked(nil,nil);e!=nil{return e}
@@ -114,13 +118,28 @@ func(g *Scoped)Commit(ctx context.Context,p lifecycle.Profile)error{
  ep,e:=g.endpoints(ctx,p);if e!=nil{return e}
  tun,e:=g.tunnel(ctx,p);if e!=nil{return e}
  if e=ctx.Err();e!=nil{return e}
- return g.applyChecked(ep,&tun)
+ if e=g.applyChecked(ep,&tun);e!=nil{return e}
+ g.committed=p
+ if ep!=nil{copy:=*ep;g.committedEndpoint=&copy}else{g.committedEndpoint=nil}
+ g.committedTunnel=&tun
+ return nil
+}
+// Readback uses the exact values captured at commit, not a resolver's
+// potentially changed result. Native verification also checks live LUID/GUID.
+func(g *Scoped)VerifyCommitted(ctx context.Context,p lifecycle.Profile)error{
+ g.mu.Lock();defer g.mu.Unlock()
+ if e:=ctx.Err();e!=nil{return e}
+ if p.ID==""||p!=g.committed||g.committedTunnel==nil{return errors.New("no committed scoped protection")}
+ return g.call(g.verify,g.committedEndpoint,g.committedTunnel)
 }
 func(g *Scoped)Release(ctx context.Context)error{
  g.mu.Lock();defer g.mu.Unlock()
  if e:=ctx.Err();e!=nil{return e}
  v,_,_:=syscall.SyscallN(g.remove,uintptr(unsafe.Pointer(&g.keys)));runtime.KeepAlive(g)
  if v!=0{return fmt.Errorf("native WFP release failed (0x%08x)",uint32(v))}
+ g.committed=lifecycle.Profile{};g.committedEndpoint=nil;g.committedTunnel=nil
  return nil
 }
 var _ lifecycle.Guard=(*Scoped)(nil)
+
+var _ lifecycle.GuardVerifier=(*Scoped)(nil)
