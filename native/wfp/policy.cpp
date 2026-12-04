@@ -263,4 +263,83 @@ DWORD RemoveTunnelPolicy(const TunnelKeys& k){
  if((e=DeleteTunnelFilters(s.h,k)))return e;
  if((e=FwpmSubLayerDeleteByKey0(s.h,&k.base.sublayer)))return e;return tx.Commit();
 }
+// V2 extends the existing policy without changing the V1 journal/ABI.
+// Both transport exceptions refer to exactly the same numeric server,
+// interface, port and executable. Never permit a range of IP protocols.
+namespace {
+bool validDualKeys(const DualTunnelKeys& k){
+ if(!validTunnelKeys(k.base)||!nonzero(k.udp4)||!nonzero(k.udp6)||IsEqualGUID(k.udp4,k.udp6))return false;
+ const GUID* ids[]={&k.base.base.sublayer,&k.base.base.block4,&k.base.base.block6,&k.base.base.permit4,&k.base.base.permit6,&k.base.tunnel4,&k.base.tunnel6};
+ for(auto id:ids)if(IsEqualGUID(*id,k.udp4)||IsEqualGUID(*id,k.udp6))return false;
+ return true;
+}
+bool validDual(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ if(!validDualKeys(k)||!scope||!*scope||transports>3||(ep==nullptr)!=(transports==0))return false;
+ // The new path is intentionally executable-scoped during qualification.
+ return validPolicy(k.base,ep,physical,tunnel);
+}
+DWORD DeleteDual(HANDLE h,const DualTunnelKeys& k){
+ DWORD e=DeleteTunnelFilters(h,k.base);if(e)return e;
+ if((e=DeleteOwned(h,k.base.base,k.udp4)))return e;
+ return DeleteOwned(h,k.base.base,k.udp6);
+}
+DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel,bool verify){
+ if(!validDual(k,scope,ep,transports,physical,tunnel))return ERROR_INVALID_PARAMETER;
+ const auto& base=k.base.base;
+ Blob scoped,allowed;DWORD e=FwpmGetAppIdFromFileName0(scope,&scoped.p);if(e)return e;
+ if(ep){
+  if((e=FwpmGetAppIdFromFileName0(ep->executable,&allowed.p)))return e;
+  if(scoped.p->size!=allowed.p->size||memcmp(scoped.p->data,allowed.p->data,scoped.p->size))return ERROR_ACCESS_DENIED;
+ }
+ Session s;if((e=s.Open()))return e;
+ Tx tx{s.h};
+ if(verify){
+  e=FwpmTransactionBegin0(s.h,FWPM_TXN_READ_ONLY);if(e)return e;tx.pending=true;
+  bool exists=false;if((e=CheckSublayer(s.h,base,exists)))return e;if(!exists)return ERROR_NOT_FOUND;
+ }else{
+  if((e=tx.Begin()))return e;
+  if((e=EnsureSublayer(s.h,base))||(e=DeleteDual(s.h,k)))return e;
+ }
+ auto rule=[&](const GUID& id,const GUID& layer,FWP_ACTION_TYPE action,UINT8 weight,FWPM_FILTER_CONDITION0* c,UINT32 n,bool present)->DWORD{
+  if(verify)return VerifyExact(s.h,base,id,layer,action,weight,c,n,present);
+  if(!present)return 0;
+  return Add(s.h,base,id,layer,action,weight,c,n);
+ };
+ auto app=App(scoped.p);
+ if((e=rule(base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,1,&app,1,true)))return e;
+ if((e=rule(base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,&app,1,true)))return e;
+ for(UINT32 bit=1;bit<=2;bit*=2){
+  bool active=ep&&(transports&bit)!=0;
+  FWPM_FILTER_CONDITION0 c[5]{};FWP_BYTE_ARRAY16 ip6{};UINT64 luid=0;
+  if(active){
+   Endpoint copy=*ep;copy.protocol=bit==1?IPPROTO_TCP:IPPROTO_UDP;
+   luid=physical->luid.Value;EndpointConditions(copy,allowed.p,&luid,ip6,c);
+  }
+  const GUID& id4=bit==1?base.permit4:k.udp4;
+  const GUID& id6=bit==1?base.permit6:k.udp6;
+  if((e=rule(id4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,15,c,5,active&&ep->family==AF_INET)))return e;
+  if((e=rule(id6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,15,c,5,active&&ep->family==AF_INET6)))return e;
+ }
+ FWPM_FILTER_CONDITION0 tc[2]{};tc[0]=app;UINT64 tl=0;
+ if(tunnel){tl=tunnel->luid.Value;tc[1]=InterfaceCondition(&tl);}
+ if((e=rule(k.base.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,2,tunnel!=nullptr)))return e;
+ if((e=rule(k.base.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,2,tunnel!=nullptr)))return e;
+ return tx.Commit();
+}
+}
+DWORD ApplyDualTunnelPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k,scope,ep,transports,physical,tunnel,false);
+}
+DWORD VerifyDualTunnelPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k,scope,ep,transports,physical,tunnel,true);
+}
+DWORD RemoveDualTunnelPolicy(const DualTunnelKeys& k){
+ if(!validDualKeys(k))return ERROR_INVALID_PARAMETER;
+ Session s;DWORD e=s.Open();if(e)return e;Tx tx{s.h};if((e=tx.Begin()))return e;
+ bool exists=false;if((e=CheckSublayer(s.h,k.base.base,exists)))return e;if(!exists)return tx.Commit();
+ if((e=DeleteDual(s.h,k)))return e;
+ if((e=FwpmSubLayerDeleteByKey0(s.h,&k.base.base.sublayer)))return e;
+ return tx.Commit();
+}
+
 }

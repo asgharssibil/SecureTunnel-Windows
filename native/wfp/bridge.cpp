@@ -34,3 +34,24 @@ extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedV1(
 extern "C" __declspec(dllexport) DWORD WINAPI STRemoveScopedV1(const st::TunnelKeys* keys){
  return keys?st::RemoveTunnelPolicy(*keys):ERROR_INVALID_PARAMETER;
 }
+
+static_assert(sizeof(st::DualTunnelKeys)==144,"unexpected V2 GUID layout");
+extern "C" __declspec(dllexport) DWORD WINAPI STApplyScopedV2(
+ const st::DualTunnelKeys* k,const wchar_t* scope,const wchar_t* ip,UINT32 port,
+ UINT32 transports,const st::InterfaceIdentity* physical,const st::InterfaceIdentity* tunnel){
+ if(!k||!scope||!*scope||transports>3)return ERROR_INVALID_PARAMETER;
+ st::Endpoint ep{};
+ if(ip){DWORD e=BuildEndpoint(scope,ip,port,(transports&1)?IPPROTO_TCP:IPPROTO_UDP,ep);if(e)return e;}
+ return st::ApplyDualTunnelPolicy(*k,scope,ip?&ep:nullptr,transports,physical,tunnel);
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedV2(
+ const st::DualTunnelKeys* k,const wchar_t* scope,const wchar_t* ip,UINT32 port,
+ UINT32 transports,const st::InterfaceIdentity* physical,const st::InterfaceIdentity* tunnel){
+ if(!k||!scope||!*scope||transports>3)return ERROR_INVALID_PARAMETER;
+ st::Endpoint ep{};
+ if(ip){DWORD e=BuildEndpoint(scope,ip,port,(transports&1)?IPPROTO_TCP:IPPROTO_UDP,ep);if(e)return e;}
+ return st::VerifyDualTunnelPolicy(*k,scope,ip?&ep:nullptr,transports,physical,tunnel);
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STRemoveScopedV2(const st::DualTunnelKeys* k){
+ return k?st::RemoveDualTunnelPolicy(*k):ERROR_INVALID_PARAMETER;
+}

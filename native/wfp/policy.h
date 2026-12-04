@@ -35,4 +35,9 @@ DWORD ApplyTunnelPolicy(const TunnelKeys&,const wchar_t* scope,const Endpoint* e
 DWORD VerifyTunnelPolicy(const TunnelKeys&,const wchar_t* scope,const Endpoint* endpoint,
                          const InterfaceIdentity* physical,const InterfaceIdentity* tunnel);
 DWORD RemoveTunnelPolicy(const TunnelKeys&);
+// V2 scope remains mandatory; transport bits 1=TCP, 2=UDP.
+struct DualTunnelKeys { TunnelKeys base; GUID udp4; GUID udp6; };
+DWORD ApplyDualTunnelPolicy(const DualTunnelKeys&,const wchar_t*,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
+DWORD VerifyDualTunnelPolicy(const DualTunnelKeys&,const wchar_t*,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
+DWORD RemoveDualTunnelPolicy(const DualTunnelKeys&);
 }
