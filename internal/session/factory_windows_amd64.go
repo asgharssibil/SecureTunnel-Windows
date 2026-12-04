@@ -83,7 +83,7 @@ func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)err
  var e error
  switch target.Engine{
  case "sing-box":
-  p.active,e=engine.NewSingBox(b.SingBox,b.SingBoxSHA,p.plan.config,p.probe,p.fail)
+  v,err:=engine.NewSingBox(b.SingBox,b.SingBoxSHA,p.plan.config,p.probe,p.fail);if err!=nil{return err};p.active=v
  case "WireGuard","AmneziaWG":
   // A separate directory prevents old staged config collisions while the
   // reserved SCM service names are serialized by lifecycle.Manager.
@@ -91,7 +91,9 @@ func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)err
   name:="SecureTunnelAWG.dpapi";if target.Engine=="WireGuard"{name="SecureTunnelWG.conf.dpapi"}
   p.file=filepath.Join(p.dir,name)
   if e=staging.Create(p.file,[]byte(p.plan.config));e!=nil{return e}
-  if target.Engine=="WireGuard"{p.active,e=engine.NewWireGuard(b.WireGuard,b.WireGuardSHA,p.file,p.probe,p.fail)}else{p.active,e=engine.NewAmneziaWG(b.AWGHost,b.AWGHostSHA,b.AWGDLL,b.AWGDLLSHA,p.file,p.probe,p.fail)}
+  var v *engine.WireGuard
+  if target.Engine=="WireGuard"{v,e=engine.NewWireGuard(b.WireGuard,b.WireGuardSHA,p.file,p.probe,p.fail)}else{v,e=engine.NewAmneziaWG(b.AWGHost,b.AWGHostSHA,b.AWGDLL,b.AWGDLLSHA,p.file,p.probe,p.fail)}
+  if e!=nil{return e};p.active=v
  default:return errors.New("unknown engine")
  }
  if e!=nil{return e}
