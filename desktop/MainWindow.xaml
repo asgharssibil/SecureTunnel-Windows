@@ -17,7 +17,13 @@
             </Border>
             <TextBlock x:Name="ConnectionState" Text="Service status unknown" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
             <TextBlock x:Name="ProtectionState" Text="Protection: unknown" Foreground="#B4C5D3" Margin="0,8,0,20" TextAlignment="Center"/>
-            <Button Content="Connect — unavailable" IsEnabled="False"/>
+            <TextBlock Text="Selected profile" Margin="0,0,0,6"/>
+            <ComboBox x:Name="ConnectionProfile" DisplayMemberPath="Label" MinWidth="300" SelectionChanged="ConnectionProfileChanged" Margin="0,0,0,12"/>
+            <WrapPanel HorizontalAlignment="Center">
+              <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False" Click="ConnectClick"/>
+              <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False" Click="DisconnectClick"/>
+            </WrapPanel>
+            <TextBlock x:Name="CommandState" Text="Connection requires a qualified service." TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,10"/>
             <Button Content="Refresh service status" Click="RefreshClick"/>
           </StackPanel>
         </Border>

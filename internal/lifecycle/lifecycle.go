@@ -48,10 +48,11 @@ type Manager struct {
  guard Guard
  factory Factory
  timeout time.Duration
+ mode KillMode
 }
 func New(g Guard,f Factory,timeout time.Duration)(*Manager,error){
  if g==nil || f==nil || timeout<=0 {return nil,errors.New("guard, factory and positive timeout required")}
- return &Manager{guard:g,factory:f,timeout:timeout,status:Status{State:Disconnected}},nil
+ return &Manager{guard:g,factory:f,timeout:timeout,status:Status{State:Disconnected},mode:Strict},nil
 }
 func(m *Manager) Status()Status{m.mu.RLock();defer m.mu.RUnlock();return m.status}
 func(m *Manager) publish(state State,code string,p Profile){
@@ -86,6 +87,11 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  if v,ok:=m.guard.(GuardVerifier);ok{
   if err=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});err!=nil{return m.reholdAbort("GUARD_READBACK_FAILED")}
  }
+ if m.mode==Off{
+  // Off means no persistent connected-session block. Keep the temporary
+  // transition hold until start and policy readback succeeded.
+  if err=m.invoke(m.guard.Release);err!=nil{return m.reholdAbort("GUARD_RELEASE_FAILED")}
+ }
  m.publish(Connected,"",p);return nil
 }
 // Reestablish a complete hold without any physical endpoint exception
@@ -106,6 +112,12 @@ func(m *Manager) protectionFailure(code string)error{
 func(m *Manager) abort(code string)error{
  m.next()
  if m.current!=nil{if m.invoke(m.current.Stop)==nil{m.current=nil}else{code+="_CLEANUP_FAILED"}}
+ if m.mode==Off&&m.current==nil{
+  // A failed operation is still an error. Remove our temporary hold only
+  // after the engine has retired; never release on an unconfirmed stop.
+  if e:=m.invoke(m.guard.Release);e!=nil{m.publish(Failed,code+"_RELEASE_FAILED",Profile{});return errors.New(code+"_RELEASE_FAILED")}
+  m.publish(Failed,code,Profile{});return errors.New(code)
+ }
  m.publish(Guarded,code,Profile{});return errors.New(code)
 }
 // Call asynchronously: Stop must not wait for ReportFailure.
@@ -117,6 +129,9 @@ func(m *Manager) ReportFailure(generation uint64)bool{
 }
 func(m *Manager) Disconnect(release bool)error{
  m.operation.Lock();defer m.operation.Unlock()
+ return m.disconnectLocked(release)
+}
+func(m *Manager) disconnectLocked(release bool)error{
  if err:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});err!=nil{return m.protectionFailure("GUARD_HOLD_FAILED")}
  m.next();m.publish(Disconnecting,"",Profile{})
  if m.current!=nil{
@@ -137,7 +152,7 @@ func(m *Manager) CheckCurrent(generation uint64)bool{
  st:=m.Status()
  if st.Generation!=generation||st.State!=Connected||m.current==nil{return false}
  p:=Profile{ID:st.ActiveID,Engine:st.Engine}
- if v,ok:=m.guard.(GuardVerifier);ok{
+ if v,ok:=m.guard.(GuardVerifier);ok&&m.mode!=Off{
   if e:=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});e!=nil{
    _=m.reholdAbort("GUARD_POLICY_LOST");return false
   }

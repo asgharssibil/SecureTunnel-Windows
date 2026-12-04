@@ -89,7 +89,7 @@ func(d *Dispatcher) run(){
    if c.operation=="disconnect"{
     // Do not release protection by default. Explicit release needs a
     // qualified product policy and is not exposed by this protocol.
-    e=d.backend.Disconnect(false)
+    if b,ok:=d.backend.(interface{DisconnectUser()error});ok{e=b.DisconnectUser()}else{e=d.backend.Disconnect(false)}
    }else{e=d.backend.Switch(d.ctx,c.profile)}
    d.mu.Lock();d.busy=false
    if e!=nil{d.lastError="OPERATION_FAILED"}
@@ -108,7 +108,11 @@ func(d *Dispatcher) Close(ctx context.Context)error{
  d.mu.Lock()
  if d.cleanup==nil{
   d.cleanup=make(chan struct{})
-  go func(){e:=d.backend.Disconnect(false);d.mu.Lock();d.cleanupErr=e;close(d.cleanup);d.mu.Unlock()}()
+  go func(){
+   var e error
+   if b,ok:=d.backend.(interface{Shutdown()error});ok{e=b.Shutdown()}else{e=d.backend.Disconnect(false)}
+   d.mu.Lock();d.cleanupErr=e;close(d.cleanup);d.mu.Unlock()
+  }()
  }
  done:=d.cleanup;d.mu.Unlock()
  select{case <-done:d.mu.Lock();defer d.mu.Unlock();return d.cleanupErr;case <-ctx.Done():return ctx.Err()}

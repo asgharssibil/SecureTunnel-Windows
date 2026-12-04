@@ -8,37 +8,51 @@ public partial class MainWindow : Window
 {
     private bool busy;
     private bool profilesBusy;
-    public MainWindow(){InitializeComponent();Loaded += async (_,_)=> { await RefreshAsync(); await ProfilesAsync("list"); };}
+    private bool canConnect;
+    private bool serviceBusy;
+    private string serviceState="Unknown";
+    private readonly System.Windows.Threading.DispatcherTimer statusTimer=new(){Interval=TimeSpan.FromSeconds(2)};
+    public MainWindow(){
+        InitializeComponent();
+        statusTimer.Tick+=async (_,_)=>await RefreshAsync();
+        Loaded += async (_,_)=> { await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start(); };
+        Closed += (_,_)=>statusTimer.Stop();
+    }
+    private void UpdateControls(){
+        if(ConnectButton==null||DisconnectButton==null||ConnectionProfile==null)return;
+        ConnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&ConnectionProfile.SelectedItem is ProfileItem;
+        DisconnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&serviceState=="Connected";
+        ConnectButton.Content=serviceState=="Connected"?"Switch":"Connect";
+    }
+    private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e)=>UpdateControls();
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
-    private async Task RefreshAsync()
-    {
+    private async void ConnectClick(object sender,RoutedEventArgs e){
+        if(!canConnect||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
+        await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
+    }
+    private async void DisconnectClick(object sender,RoutedEventArgs e){
+        if(!canConnect||serviceBusy)return;
+        await SendAsync("disconnect",null);
+    }
+    private Task RefreshAsync()=>SendAsync("status",null);
+    private async Task SendAsync(string operation,string? profileId){
         if(busy)return;
-        busy=true;
+        busy=true;UpdateControls();
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await using var pipe=new NamedPipeClientStream(".", "SecureTunnel.Windows.Control.v1", PipeDirection.InOut, PipeOptions.Asynchronous, System.Security.Principal.TokenImpersonationLevel.Identification);
-            await pipe.ConnectAsync(timeout.Token);
-            if(!ServiceIdentity.IsExpectedServer(pipe))throw new InvalidDataException();
-            var bytes=Encoding.UTF8.GetBytes("{\"version\":1,\"operation\":\"status\"}\n");
-            await pipe.WriteAsync(bytes,timeout.Token);
-            using var memory=new MemoryStream();
-            var buffer=new byte[512];
-            while(memory.Length<4096){
-                int count=await pipe.ReadAsync(buffer,timeout.Token);
-                if(count==0)break;
-                memory.Write(buffer,0,count);
-                if(Array.IndexOf(buffer,(byte)'\n',0,count)>=0)break;
-            }
-            if(memory.Length>=4096)throw new InvalidDataException();
-            using var doc=JsonDocument.Parse(memory.ToArray());
-            var root=doc.RootElement;
-            if(root.GetProperty("version").GetInt32()!=1 || root.GetProperty("canConnect").GetBoolean() || root.GetProperty("state").GetString()!="Disconnected" || root.GetProperty("protection").GetString()!="Not implemented")
-                throw new InvalidDataException();
-            ConnectionState.Text="Disconnected — service available";
-            ProtectionState.Text="Protection: not implemented";
-        }
-        catch(Exception){ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";}
-        finally{busy=false;}
+            var reply=await ControlClient.RequestAsync(operation,profileId,timeout.Token);
+            canConnect=reply.CanConnect;
+            serviceBusy=reply.Busy;
+            serviceState=reply.State;
+            // The development/scoped host may report a route connection but
+            // it must never be shown as a protected user VPN.
+            ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
+            ProtectionState.Text="Protection: "+reply.Protection;
+            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":"Connection requires a qualified service.";
+        }catch{
+            canConnect=false;serviceBusy=false;serviceState="Unknown";
+            ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
+        }finally{busy=false;UpdateControls();}
     }
     private async Task ProfilesAsync(string operation,string? input=null,string? id=null)
     {
@@ -47,7 +61,12 @@ public partial class MainWindow : Window
         try{
             var reply=await ProfilesClient.RunAsync(operation,input,id);
             if(reply.Error!=null){ProfilesStatus.Text="Operation rejected. Existing profiles were not intentionally replaced.";return;}
-            ProfilesList.ItemsSource=reply.Profiles??Array.Empty<ProfileItem>();
+            var selected=(ConnectionProfile.SelectedItem as ProfileItem)?.Id;
+            var items=reply.Profiles??Array.Empty<ProfileItem>();
+            ProfilesList.ItemsSource=items;
+            ConnectionProfile.ItemsSource=items;
+            ConnectionProfile.SelectedItem=items.FirstOrDefault(p=>p.Id==selected)??items.FirstOrDefault();
+            UpdateControls();
             ProfilesStatus.Text=operation is "import" or "fetch"?$"Added {reply.Added}; unsupported entries skipped: {reply.Skipped}.":$"Saved profiles: {ProfilesList.Items.Count}.";
         }catch{ProfilesStatus.Text="Profile operation failed or helper unavailable.";}
         finally{profilesBusy=false;}

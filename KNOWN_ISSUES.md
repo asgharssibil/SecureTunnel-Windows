@@ -17,3 +17,5 @@ Run 47316187146 packaging failed because upstream AWG Windows uses README.md for
 Packaging succeeded at cd70b83; development artifact 15839690787 is not an installer. New session compiler and factory are not yet enabled in main SCM. Trusted directory/registry provisioning, multi-transport endpoint WFP permits, system-wide enforcement, remote end-to-end testing and final installer remain incomplete.
 
 490fbf4 native factory integration and package verified. New authenticated native command host, periodic monitoring, and protected registry await CI. Trusted bootstrap, directory ancestry, global/packet-layer WFP and split policies remain incomplete; no production service activation or final installer.
+
+Mode semantics and desktop command transport candidates added. Global firewall enforcement, trusted provisioning, full data-path and DNS leakage qualification and actual enablement of Connect remain outstanding. This is not yet a functioning production VPN.

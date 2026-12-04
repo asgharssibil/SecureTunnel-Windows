@@ -1,0 +1,37 @@
+package lifecycle
+
+import("context";"errors";"time")
+
+// KillMode expresses desired policy, not an assertion of OS-wide protection.
+// All modes use a transition hold while replacing engines. Off releases it
+// after a verified start. Smart holds on unexpected loss; explicit disconnect
+// releases. Strict retains a hold after an explicit disconnect and can arm
+// protection at startup. Production requires a qualified native guard.
+type KillMode string
+const(Off KillMode="Off";Smart KillMode="Smart";Strict KillMode="Strict")
+func NewWithMode(ctx context.Context,g Guard,f Factory,timeout time.Duration,mode KillMode)(*Manager,error){
+ if mode!=Off&&mode!=Smart&&mode!=Strict{return nil,errors.New("invalid kill switch mode")}
+ if _,ok:=g.(GuardVerifier);!ok{return nil,errors.New("guard readback required")}
+ m,e:=New(g,f,timeout);if e!=nil{return nil,e}
+ m.mode=mode
+ if e=ctx.Err();e!=nil{return nil,e}
+ if mode==Strict{
+  if e=m.invoke(func(c context.Context)error{return g.Hold(c,Profile{})});e!=nil{return nil,errors.New("strict startup protection unverified")}
+  m.publish(Guarded,"",Profile{})
+ }
+ return m,nil
+}
+func(m *Manager)Mode()KillMode{return m.mode}
+// Mode is immutable for the lifetime of the manager. The service must stop
+// and reconcile its journal before changing modes; no live implicit release.
+func(m *Manager)DisconnectUser()error{
+ m.operation.Lock();defer m.operation.Unlock()
+ return m.disconnectLocked(m.mode!=Strict)
+}
+// Smart preserves protection on unexpected service shutdown while active,
+// but does not unexpectedly block a machine that was explicitly disconnected.
+func(m *Manager)Shutdown()error{
+ m.operation.Lock();defer m.operation.Unlock()
+ if m.current==nil&&m.Status().State==Disconnected{return nil}
+ return m.disconnectLocked(m.mode==Off)
+}
