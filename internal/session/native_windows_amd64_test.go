@@ -8,12 +8,16 @@ import(
  "crypto/sha256"
  "encoding/base64"
  "encoding/hex"
+ "encoding/json"
  "fmt"
  "net"
  "net/netip"
  "os"
  "testing"
  "time"
+ winio "github.com/tailscale/go-winio"
+ "golang.org/x/sys/windows"
+ "securetunnel/windows/internal/control"
  "securetunnel/windows/internal/engine"
  "securetunnel/windows/internal/guard"
  "securetunnel/windows/internal/lifecycle"
@@ -64,12 +68,53 @@ func TestNativeSessionFactory(t *testing.T){
  m,e=lifecycle.New(g,f,35*time.Second);if e!=nil{t.Fatal(e)}
  defer func(){if e:=m.Disconnect(false);e!=nil{t.Error(e)}}()
  ctx,cancel:=context.WithTimeout(context.Background(),5*time.Minute);defer cancel()
- for _,p:=range []Plan{awg,wg,proxy,awg}{
-  if e=m.Switch(ctx,p.Target());e!=nil{t.Fatalf("native factory transition %s: %v",p.Target().Engine,e)}
-  if !m.CheckCurrent(m.Status().Generation){t.Fatal("native factory route or scoped guard readback failed")}
-  t.Logf("Native factory engine %s: route and scoped WFP readback verified",p.Target().Engine)
+ u,e:=windows.GetCurrentProcessToken().GetTokenUser();if e!=nil{t.Fatal(e)}
+ pipe:=fmt.Sprintf("\\\\.\\pipe\\SecureTunnel.NativeSession.Test.%d.%d",os.Getpid(),time.Now().UnixNano())
+ listener,e:=control.Listen(pipe,u.User.Sid.String());if e!=nil{t.Fatal(e)}
+ hostCtx,stopHost:=context.WithCancel(ctx)
+ hostDone:=make(chan error,1)
+ go func(){hostDone<-control.RunSessionHost(hostCtx,listener,u.User.Sid.String(),m,f.Lookup,time.Second,2*time.Minute)}()
+ defer func(){stopHost();select{case e:=<-hostDone:if e!=nil{t.Error("session host shutdown",e)};case <-time.After(2*time.Minute):t.Error("session host did not shut down")}}()
+ request:=func(op,id string)control.Response{
+  t.Helper()
+  c,e:=winio.DialPipeAccessImpLevel(ctx,pipe,windows.GENERIC_READ|windows.GENERIC_WRITE,winio.PipeImpLevelIdentification);if e!=nil{t.Fatal(e)}
+  defer c.Close();_=c.SetDeadline(time.Now().Add(3*time.Second))
+  if e=json.NewEncoder(c).Encode(control.Request{Version:1,Operation:op,ProfileID:id});e!=nil{t.Fatal(e)}
+  var v control.Response;if e=json.NewDecoder(c).Decode(&v);e!=nil{t.Fatal(e)};return v
  }
- if e=m.Disconnect(false);e!=nil{t.Fatal(e)}
+ wait:=func(state lifecycle.State,gen uint64){
+  t.Helper()
+  for{
+   v:=request("status","")
+   if v.ErrorCode!=""{t.Fatal("native IPC command failed",v.ErrorCode)}
+   if !v.Busy&&v.Generation>=gen{
+    if v.State!=string(state)||v.CanConnect||v.Protection!="Unverified"{t.Fatal("unexpected scoped IPC status",v)}
+    return
+   }
+   select{case <-ctx.Done():t.Fatal("IPC command timeout");case <-time.After(100*time.Millisecond):}
+  }
+ }
+ if v:=request("connect","dddddddddddddddddddddddddddddddd");v.ErrorCode!="PROFILE_UNAVAILABLE"{t.Fatal("unknown profile accepted",v)}
+ for i,p:=range []Plan{awg,wg,proxy,awg}{
+  op:="switch";if i==0{op="connect"}
+  if v:=request(op,p.Target().ID);!v.Busy||v.ErrorCode!=""{t.Fatal("native IPC command rejected",v)}
+  wait(lifecycle.Connected,uint64(i+1))
+  if !m.CheckCurrent(m.Status().Generation){t.Fatal("native factory route or scoped guard readback failed")}
+  t.Logf("Authenticated IPC native engine %s: route and scoped WFP readback verified",p.Target().Engine)
+ }
+ // Remove the actual scoped WFP policy outside the lifecycle manager.
+ // The host's periodic monitor, not a manual CheckCurrent call, must
+ // notice the missing rules and recover the hold before stopping the engine.
+ if e=g.Release(ctx);e!=nil{t.Fatal(e)}
+ for{
+  v:=request("status","")
+  if !v.Busy&&v.State==string(lifecycle.Guarded)&&v.Generation>4{break}
+  select{case <-ctx.Done():t.Fatal("automatic protection recovery timeout");case <-time.After(100*time.Millisecond):}
+ }
+ if m.Status().ErrorCode!="GUARD_POLICY_LOST"{t.Fatal(m.Status())}
+ t.Log("Authenticated IPC host automatically recovered from scoped WFP loss")
+ if v:=request("disconnect","");!v.Busy||v.ErrorCode!=""{t.Fatal(v)}
+ wait(lifecycle.Guarded,6)
  entries,e:=os.ReadDir(root);if e!=nil||len(entries)!=0{t.Fatal("staged profile cleanup incomplete",e)}
  for _,n:=range names{if i,e:=net.InterfaceByName(n);e==nil&&i.Flags&net.FlagUp!=0{t.Fatal("retired adapter still active")}}
 }

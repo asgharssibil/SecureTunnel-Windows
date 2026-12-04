@@ -75,12 +75,13 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  s:=Connecting;if m.current!=nil{s=Switching}
  generation:=m.next();m.publish(s,"",Profile{})
  if m.current!=nil{
-  if err=m.invoke(m.current.Stop);err!=nil{m.publish(Guarded,"OLD_ENGINE_STOP_FAILED",Profile{});return errors.New("previous engine did not retire")}
+  if err=m.invoke(m.current.Stop);err!=nil{if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return m.protectionFailure("OLD_ENGINE_STOP_FAILED_HOLD_FAILED")}
+   m.publish(Guarded,"OLD_ENGINE_STOP_FAILED",Profile{});return errors.New("previous engine did not retire")}
   m.current=nil
  }
  m.current=replacement
- if err=m.invoke(func(c context.Context)error{return replacement.Start(c,p,generation)});err!=nil{return m.abort("ENGINE_START_FAILED")}
- if err=m.invoke(replacement.Verify);err!=nil{return m.abort("ROUTE_VERIFICATION_FAILED")}
+ if err=m.invoke(func(c context.Context)error{return replacement.Start(c,p,generation)});err!=nil{return m.reholdAbort("ENGINE_START_FAILED")}
+ if err=m.invoke(replacement.Verify);err!=nil{return m.reholdAbort("ROUTE_VERIFICATION_FAILED")}
  if err=m.invoke(func(c context.Context)error{return m.guard.Commit(c,p)});err!=nil{return m.reholdAbort("GUARD_COMMIT_FAILED")}
  if v,ok:=m.guard.(GuardVerifier);ok{
   if err=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});err!=nil{return m.reholdAbort("GUARD_READBACK_FAILED")}
