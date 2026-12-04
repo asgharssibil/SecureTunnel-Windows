@@ -1,0 +1,118 @@
+//go:build windows && amd64
+
+package session
+import(
+ "context"
+ "errors"
+ "os"
+ "path/filepath"
+ "sync"
+ "securetunnel/windows/internal/engine"
+ "securetunnel/windows/internal/lifecycle"
+ "securetunnel/windows/internal/staging"
+)
+
+// Paths and hashes are installer-provisioned, never profile fields.
+// Caller must establish immutable trusted directory ancestry and verify
+// publisher signatures. Hashes alone cannot authenticate a publisher.
+type Binaries struct{
+ AWGHost,AWGHostSHA,AWGDLL,AWGDLLSHA string
+ WireGuard,WireGuardSHA string
+ SingBox,SingBoxSHA string
+}
+type ProbeFor func(Plan)engine.Probe
+type Factory struct{
+ bins Binaries
+ root string
+ plans map[string]Plan
+ probe ProbeFor
+ failure engine.Failure
+}
+// NewFactory snapshots a trusted registry. Replacing the registry requires
+// a separately synchronized service operation. No network activity occurs.
+func NewFactory(b Binaries,root string,plans []Plan,probe ProbeFor,fail engine.Failure)(*Factory,error){
+ if !filepath.IsAbs(root)||filepath.Clean(root)!=root||len(plans)==0||len(plans)>1500||probe==nil||fail==nil{return nil,errors.New("invalid session factory")}
+ f:=&Factory{bins:b,root:root,plans:map[string]Plan{},probe:probe,failure:fail}
+ for _,p:=range plans{
+  if !validID(p.target.ID)||p.config==""||!p.endpoint.IsValid(){return nil,errors.New("invalid trusted plan")}
+  if _,ok:=f.plans[p.target.ID];ok{return nil,errors.New("duplicate trusted plan")}
+  f.plans[p.target.ID]=p
+ }
+ return f,nil
+}
+func(f *Factory)Lookup(id string)(lifecycle.Profile,error){
+ p,ok:=f.plans[id];if !ok{return lifecycle.Profile{},errors.New("profile unavailable")};return p.target,nil
+}
+func(f *Factory)Plan(p lifecycle.Profile)(Plan,error){
+ v,ok:=f.plans[p.ID];if !ok||v.target!=p{return Plan{},errors.New("profile unavailable")};return v,nil
+}
+func(f *Factory)Validate(ctx context.Context,p lifecycle.Profile)error{
+ if e:=ctx.Err();e!=nil{return e}
+ v,e:=f.Plan(p);if e!=nil{return e}
+ b:=f.bins
+ switch v.target.Engine{
+ case "AmneziaWG":
+  if e=engine.VerifyBinary(b.AWGHost,b.AWGHostSHA);e!=nil{return e};return engine.VerifyBinary(b.AWGDLL,b.AWGDLLSHA)
+ case "WireGuard":return engine.VerifyBinary(b.WireGuard,b.WireGuardSHA)
+ case "sing-box":return engine.VerifyBinary(b.SingBox,b.SingBoxSHA)
+ }
+ return errors.New("unknown engine")
+}
+func(f *Factory)New(p lifecycle.Profile)(lifecycle.Engine,error){
+ v,e:=f.Plan(p);if e!=nil{return nil,e}
+ probe:=f.probe(v);if probe==nil{return nil,errors.New("missing data path verifier")}
+ // New is called before Hold. Do not start a child, create a service, or
+ // write a config until Start executes under the manager's guard.
+ return &prepared{plan:v,root:f.root,bins:f.bins,probe:probe,fail:f.failure},nil
+}
+type prepared struct{
+ mu sync.Mutex
+ plan Plan
+ root string
+ bins Binaries
+ probe engine.Probe
+ fail engine.Failure
+ active lifecycle.Engine
+ dir,file string
+}
+func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)error{
+ p.mu.Lock();defer p.mu.Unlock()
+ if p.active!=nil||p.dir!=""||target!=p.plan.target||g==0{return errors.New("invalid prepared session")}
+ if e:=ctx.Err();e!=nil{return e}
+ b:=p.bins
+ var e error
+ switch target.Engine{
+ case "sing-box":
+  p.active,e=engine.NewSingBox(b.SingBox,b.SingBoxSHA,p.plan.config,p.probe,p.fail)
+ case "WireGuard","AmneziaWG":
+  // A separate directory prevents old staged config collisions while the
+  // reserved SCM service names are serialized by lifecycle.Manager.
+  p.dir,e=os.MkdirTemp(p.root,"session-");if e!=nil{return errors.New("session staging directory unavailable")}
+  name:="SecureTunnelAWG.dpapi";if target.Engine=="WireGuard"{name="SecureTunnelWG.conf.dpapi"}
+  p.file=filepath.Join(p.dir,name)
+  if e=staging.Create(p.file,[]byte(p.plan.config));e!=nil{return e}
+  if target.Engine=="WireGuard"{p.active,e=engine.NewWireGuard(b.WireGuard,b.WireGuardSHA,p.file,p.probe,p.fail)}else{p.active,e=engine.NewAmneziaWG(b.AWGHost,b.AWGHostSHA,b.AWGDLL,b.AWGDLLSHA,p.file,p.probe,p.fail)}
+ default:return errors.New("unknown engine")
+ }
+ if e!=nil{return e}
+ return p.active.Start(ctx,target,g)
+}
+func(p *prepared)Verify(ctx context.Context)error{
+ p.mu.Lock();defer p.mu.Unlock()
+ if p.active==nil{return errors.New("engine unavailable")}
+ return p.active.Verify(ctx)
+}
+func(p *prepared)Stop(ctx context.Context)error{
+ p.mu.Lock();defer p.mu.Unlock()
+ if p.active!=nil{
+  if e:=p.active.Stop(ctx);e!=nil{return e}
+  p.active=nil
+ }
+ // No recursive deletion, and do not remove a staged file while the SCM
+ // worker might still be reading it. Retain the directory on cleanup error.
+ if p.file!=""{if e:=os.Remove(p.file);e!=nil&&!os.IsNotExist(e){return errors.New("staged profile cleanup failed")};p.file=""}
+ if p.dir!=""{if e:=os.Remove(p.dir);e!=nil&&!os.IsNotExist(e){return errors.New("session directory cleanup failed")};p.dir=""}
+ return nil
+}
+var _ lifecycle.Factory=(*Factory)(nil)
+var _ lifecycle.Engine=(*prepared)(nil)

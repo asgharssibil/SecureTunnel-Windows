@@ -13,3 +13,5 @@ Authenticated pipe and service tests passed at 705336d. Added five strict proxy 
 Development bundle assembly added; not a final installer. Service remains production-disabled, global WFP and license/signing/release qualification outstanding. CI artifact must not be presented as a working VPN installer.
 
 Run 47316187146 packaging failed because upstream AWG Windows uses README.md for MIT terms, not a LICENSE file. Corrected explicit pinned README copying and checks. New build pending; no installable release yet.
+
+Packaging succeeded at cd70b83; development artifact 15839690787 is not an installer. New session compiler and factory are not yet enabled in main SCM. Trusted directory/registry provisioning, multi-transport endpoint WFP permits, system-wide enforcement, remote end-to-end testing and final installer remain incomplete.
