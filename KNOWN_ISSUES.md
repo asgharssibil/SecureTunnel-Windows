@@ -1,3 +1,5 @@
 # Known issues
 
 Development only. AWG S4 regression and native three-engine scoped switching passed. At daf28769a87a971cab0d6f03b98d7925448b07c7 all workflows passed, including Go-to-WFP scoped lifecycle IPv4/IPv6 payload enforcement and persistent policy recovery after process exit. New exact filter condition verification and negative readback tests await CI. Scope is restricted to the test executable; the main service still does not expose production VPN connection controls. Installer-owned immutable binary paths, system-wide WFP packet-layer/inbound enforcement, boot/reboot recovery, remote handshake and data path, DNS leak testing, split tunneling, QR/browser, signed installer and update installation remain outstanding. No stable release authorized.
+
+Latest exact policy readback regression failed on Windows (47278664901). Prior scope enforcement and process-exit recovery were verified, but the newer strict readback is not yet qualified. Explicit deterministic weight and diagnostic changes await CI. No global WFP activation or stable release.

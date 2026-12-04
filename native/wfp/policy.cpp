@@ -1,5 +1,6 @@
 #include "policy.h"
 #include <cstring>
+#include <cstdio>
 #pragma comment(lib,"fwpuclnt.lib")
 #pragma comment(lib,"ws2_32.lib")
 #pragma comment(lib,"iphlpapi.lib")
@@ -42,10 +43,12 @@ DWORD DeleteOwned(HANDLE h,const Keys& k,const GUID& id){
  if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));
  return ok?FwpmFilterDeleteByKey0(h,&id):ERROR_ACCESS_DENIED;
 }
+// Use a deterministic 64-bit weight rather than a BFE-assigned range.
+UINT64 ExactWeight(UINT8 range){return static_cast<UINT64>(range)<<60;}
 DWORD Add(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,FWP_ACTION_TYPE action,uint8_t weight,FWPM_FILTER_CONDITION0* c,uint32_t n){
  FWPM_FILTER0 f{};f.filterKey=id;f.displayData.name=const_cast<wchar_t*>(owner);
  f.flags=FWPM_FILTER_FLAG_PERSISTENT;f.layerKey=layer;f.subLayerKey=k.sublayer;
- f.action.type=action;f.weight.type=FWP_UINT8;f.weight.uint8=weight;
+ f.action.type=action;UINT64 exact=ExactWeight(weight);f.weight.type=FWP_UINT64;f.weight.uint64=&exact;
  f.numFilterConditions=n;f.filterCondition=c;
  return FwpmFilterAdd0(h,&f,nullptr,nullptr);
 }
@@ -166,7 +169,9 @@ DWORD VerifyExact(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,
  if(e)return e;
  bool ok=present&&f&&count<=5&&IsEqualGUID(f->subLayerKey,k.sublayer)&&IsEqualGUID(f->layerKey,layer)&&
  f->displayData.name&&wcscmp(f->displayData.name,owner)==0&&f->action.type==action&&
- f->flags==FWPM_FILTER_FLAG_PERSISTENT&&f->weight.type==FWP_UINT8&&f->weight.uint8==weight&&
+ (f->flags&~FWPM_FILTER_FLAG_INDEXED)==FWPM_FILTER_FLAG_PERSISTENT&&
+ f->weight.type==FWP_UINT64&&f->weight.uint64&&*f->weight.uint64==ExactWeight(weight)&&
+ f->effectiveWeight.type==FWP_UINT64&&f->effectiveWeight.uint64&&*f->effectiveWeight.uint64==ExactWeight(weight)&&
  f->numFilterConditions==count&&(count==0||f->filterCondition);
  bool used[5]{};
  if(ok)for(UINT32 i=0;i<count;i++){
@@ -174,6 +179,11 @@ DWORD VerifyExact(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,
   for(UINT32 j=0;j<count;j++)if(!used[j]&&EqualCondition(f->filterCondition[j],conditions[i])){used[j]=true;found=true;break;}
   if(!found){ok=false;break;}
  }
+ // Only non-secret metadata. No application paths or endpoint addresses.
+#ifdef ST_WFP_TEST_DIAGNOSTICS
+ if(!ok&&f)std::fprintf(stderr,"WFP readback mismatch: expected action=%u weight-range=%u conditions=%u; actual action=%u flags=0x%08x weight-type=%u effective-type=%u conditions=%u\n",
+ static_cast<unsigned>(action),static_cast<unsigned>(weight),count,static_cast<unsigned>(f->action.type),f->flags,static_cast<unsigned>(f->weight.type),static_cast<unsigned>(f->effectiveWeight.type),f->numFilterConditions);
+#endif
  if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));return ok?0:ERROR_INVALID_DATA;
 }
 void EndpointConditions(const Endpoint& ep,FWP_BYTE_BLOB* app,UINT64* physicalLuid,

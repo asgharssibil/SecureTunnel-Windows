@@ -29,10 +29,16 @@ int wmain(){
  DWORD index=0;st::InterfaceIdentity loop{};
  if(GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&aa),&index)||ConvertInterfaceIndexToLuid(index,&loop.luid)||ConvertInterfaceLuidToGuid(&loop.luid,&loop.guid))return 5;
  DWORD hold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
- bool blocked=!hold&&!st::VerifyTunnelPolicy(k,path,nullptr,nullptr,nullptr)&&!Connect4(aa)&&!Connect4(bb);
+ DWORD holdRead=st::VerifyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
+ bool holdA=Connect4(aa),holdB=Connect4(bb);
+ bool blocked=!hold&&!holdRead&&!holdA&&!holdB;
+ std::printf("Hold: apply=0x%08lx verify=0x%08lx connectA=%d connectB=%d\n",hold,holdRead,holdA,holdB);
  st::Endpoint ep{};ep.executable=path;ep.family=AF_INET;ep.protocol=IPPROTO_TCP;ep.port=ntohs(aa.sin_port);ep.ipv4=aa.sin_addr;
  DWORD narrow=st::ApplyTunnelPolicy(k,path,&ep,&loop,nullptr);
- bool endpoint=!narrow&&!st::VerifyTunnelPolicy(k,path,&ep,&loop,nullptr)&&Connect4(aa)&&!Connect4(bb);
+ DWORD endpointRead=st::VerifyTunnelPolicy(k,path,&ep,&loop,nullptr);
+ bool endpointA=Connect4(aa),endpointB=Connect4(bb);
+ bool endpoint=!narrow&&!endpointRead&&endpointA&&!endpointB;
+ std::printf("Endpoint: apply=0x%08lx verify=0x%08lx connectA=%d connectB=%d\n",narrow,endpointRead,endpointA,endpointB);
  // Deliberately request readback for incorrect conditions without editing
  // the existing policy. A condition-count-only implementation accepts them.
  st::Endpoint altered=ep;altered.port=ntohs(bb.sin_port);
@@ -54,7 +60,10 @@ int wmain(){
  st::InterfaceIdentity wrong=loop;CoCreateGuid(&wrong.guid);
  bool rejected=st::ApplyTunnelPolicy(k,path,&ep,&wrong,nullptr)==ERROR_INVALID_PARAMETER&&Connect4(aa)&&!Connect4(bb);
  DWORD tunnel=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,&loop);
- bool permit=!tunnel&&!st::VerifyTunnelPolicy(k,path,nullptr,nullptr,&loop)&&Connect4(aa)&&Connect4(bb);
+ DWORD tunnelRead=st::VerifyTunnelPolicy(k,path,nullptr,nullptr,&loop);
+ bool tunnelA=Connect4(aa),tunnelB=Connect4(bb);
+ bool permit=!tunnel&&!tunnelRead&&tunnelA&&tunnelB;
+ std::printf("Tunnel: apply=0x%08lx verify=0x%08lx connectA=%d connectB=%d\n",tunnel,tunnelRead,tunnelA,tunnelB);
  DWORD rehold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
  bool heldAgain=!rehold&&!Connect4(aa)&&!Connect4(bb);
  DWORD clean=st::RemoveTunnelPolicy(k);
