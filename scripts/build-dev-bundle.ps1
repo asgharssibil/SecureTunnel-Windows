@@ -78,5 +78,25 @@ $files = @(Get-ChildItem -LiteralPath $out -Recurse -File | Sort-Object FullName
 $zip = Join-Path $root 'SecureTunnel-Windows-x64-development.zip'
 Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -CompressionLevel Optimal
 if (!(Test-Path $zip -PathType Leaf)) { throw 'Bundle absent' }
+
+# Verify the actual archive against the manifest before publishing the artifact.
+$verify = Join-Path $root ('bundle-verify-' + [Guid]::NewGuid().ToString('N'))
+try {
+  Expand-Archive -LiteralPath $zip -DestinationPath $verify
+  $manifest = Get-Content -LiteralPath (Join-Path $verify 'manifest.json') -Raw | ConvertFrom-Json
+  if ($manifest.sourceCommit -ne $commit -or $manifest.installable -ne $false -or $manifest.globalProtectionQualified -ne $false) { throw 'Unexpected bundle metadata' }
+  $actual = @(Get-ChildItem -LiteralPath $verify -Recurse -File)
+  if ($actual.Count -ne ($manifest.files.Count + 1)) { throw 'Archive file count mismatch' }
+  foreach ($entry in $manifest.files) {
+    $file = Join-Path $verify $entry.path
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Archive missing: $($entry.path)" }
+    if ((Get-Item -LiteralPath $file).Length -ne $entry.size) { throw "Archive size mismatch: $($entry.path)" }
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.sha256) { throw "Archive hash mismatch: $($entry.path)" }
+  }
+  Write-Output 'Archive contents verified against development manifest'
+} finally {
+  if (Test-Path -LiteralPath $verify) { Remove-Item -LiteralPath $verify -Recurse -Force }
+}
+
 (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -LiteralPath ($zip+'.sha256') -Encoding ascii
 Write-Output 'Development bundle built; no installer, global kill switch or production VPN qualification claimed.'
