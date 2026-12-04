@@ -10,6 +10,8 @@ import(
  "net/http/httptest"
  "net/url"
  "os"
+ "os/exec"
+ "strings"
  "testing"
  "time"
  "securetunnel/windows/internal/lifecycle"
@@ -25,6 +27,16 @@ func waitPort(ctx context.Context,port int)error{
   c,e:=(&net.Dialer{Timeout:300*time.Millisecond}).DialContext(ctx,"tcp4",addr);if e==nil{c.Close();return nil}
   select{case <-ctx.Done():return ctx.Err();case <-t.C:}
  }
+}
+// Diagnostic uses synthetic CI configuration only; production output remains discarded.
+func diagnoseSyntheticStartup(t *testing.T,path,config string){
+ t.Helper()
+ ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel()
+ cmd:=exec.CommandContext(ctx,path,"run","-c","stdin")
+ cmd.Stdin=strings.NewReader(strings.Replace(config,`"disabled":true`,`"level":"error"`,1))
+ out,e:=cmd.CombinedOutput()
+ if len(out)>4096{out=out[:4096]}
+ t.Logf("synthetic startup diagnostic: %v: %s",e,out)
 }
 func TestUpstreamEncryptedTraffic(t *testing.T){
  path:=os.Getenv("ST_TEST_SING_BOX");if path==""{t.Skip("pinned upstream binary not supplied")}
@@ -46,7 +58,7 @@ func TestUpstreamEncryptedTraffic(t *testing.T){
  defer func(){c,stop:=context.WithTimeout(context.Background(),5*time.Second);defer stop();if e:=server.Stop(c);e!=nil{t.Error(e)}}()
  _ = serverReservation.Close()
  if e=server.Start(ctx,lifecycle.Profile{ID:"server",Engine:"sing-box"},1);e!=nil{t.Fatal(e)}
- if e=server.Verify(ctx);e!=nil{t.Fatal("server readiness failed",e)}
+ if e=server.Verify(ctx);e!=nil{diagnoseSyntheticStartup(t,path,serverJSON);t.Fatal("server readiness failed",e)}
  proxy,_:=url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d",clientPort))
  transport:=&http.Transport{Proxy:http.ProxyURL(proxy),DisableKeepAlives:true};defer transport.CloseIdleConnections()
  httpClient:=&http.Client{Transport:transport,Timeout:2*time.Second}
