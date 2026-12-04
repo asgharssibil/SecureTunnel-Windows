@@ -1,0 +1,115 @@
+package control
+
+import(
+ "context"
+ "encoding/hex"
+ "errors"
+ "sync"
+ "securetunnel/windows/internal/lifecycle"
+)
+
+// Backend is intentionally not provisioned by the production SCM host until
+// the system-wide guard, protected installation and data path are qualified.
+// Only a trusted service-side registry maps opaque IDs to validated plans.
+type Backend interface {
+ Status() lifecycle.Status
+ Switch(context.Context,lifecycle.Profile)error
+ Disconnect(bool)error
+}
+type Lookup func(string)(lifecycle.Profile,error)
+type command struct{operation string;profile lifecycle.Profile}
+type Dispatcher struct{
+ backend Backend
+ lookup Lookup
+ ctx context.Context
+ cancel context.CancelFunc
+ done chan struct{}
+ mu sync.Mutex
+ closed,busy bool
+ pending chan command
+ lastError string
+ cleanup chan struct{}
+ cleanupErr error
+}
+func NewDispatcher(b Backend,lookup Lookup)(*Dispatcher,error){
+ if b==nil||lookup==nil{return nil,errors.New("backend and trusted registry required")}
+ ctx,cancel:=context.WithCancel(context.Background())
+ d:=&Dispatcher{backend:b,lookup:lookup,ctx:ctx,cancel:cancel,done:make(chan struct{}),pending:make(chan command,1)}
+ go d.run()
+ return d,nil
+}
+func validID(s string)bool{
+ if len(s)!=32{return false}
+ for _,c:=range s{if !((c>='0'&&c<='9')||(c>='a'&&c<='f')){return false}}
+ _,e:=hex.DecodeString(s);return e==nil
+}
+func(d *Dispatcher) statusLocked()Response{
+ s:=d.backend.Status()
+ // Protection is not inferred from a lifecycle state. A scoped or simulated
+ // backend cannot establish system-wide protection.
+ v:=Response{Version:Version,State:string(s.State),Protection:"Unverified",CanConnect:false,Busy:d.busy,Generation:s.Generation,ErrorCode:d.lastError}
+ if d.closed{v.ErrorCode="SERVICE_STOPPING"}
+ return v
+}
+func(d *Dispatcher) Dispatch(req Request)Response{
+ d.mu.Lock();defer d.mu.Unlock()
+ if req.Version!=Version{return badResponse("INVALID_REQUEST")}
+ if d.closed{return badResponse("SERVICE_STOPPING")}
+ if req.Operation=="status"{
+  if req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
+  return d.statusLocked()
+ }
+ if d.busy{return badResponse("OPERATION_BUSY")}
+ var c command;c.operation=req.Operation
+ switch req.Operation{
+ case "connect","switch":
+  if !validID(req.ProfileID){return badResponse("INVALID_PROFILE_ID")}
+  p,e:=d.lookup(req.ProfileID)
+  if e!=nil||p.ID!=req.ProfileID{return badResponse("PROFILE_UNAVAILABLE")}
+  switch p.Engine{case "AmneziaWG","WireGuard","sing-box":default:return badResponse("PROFILE_UNAVAILABLE")}
+  c.profile=p
+ case "disconnect":
+  if req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
+ default:return badResponse("UNSUPPORTED_OPERATION")
+ }
+ // Exactly one queued/in-flight command. No unbounded requests or stale
+ // queued reconnect after a disconnect. The pipe response is immediate.
+ d.busy=true;d.lastError=""
+ d.pending<-c
+ return d.statusLocked()
+}
+func(d *Dispatcher) run(){
+ defer close(d.done)
+ for{
+  select{
+  case <-d.ctx.Done():return
+  case c:=<-d.pending:
+   if d.ctx.Err()!=nil{return}
+   var e error
+   if c.operation=="disconnect"{
+    // Do not release protection by default. Explicit release needs a
+    // qualified product policy and is not exposed by this protocol.
+    e=d.backend.Disconnect(false)
+   }else{e=d.backend.Switch(d.ctx,c.profile)}
+   d.mu.Lock();d.busy=false
+   if e!=nil{d.lastError="OPERATION_FAILED"}
+   d.mu.Unlock()
+  }
+ }
+}
+// Close waits for serialized work and retires the active backend while
+// retaining protection. No promise of success if the backend times out.
+func(d *Dispatcher) Close(ctx context.Context)error{
+ d.mu.Lock()
+ if !d.closed{d.closed=true;d.cancel()}
+ d.mu.Unlock()
+ select{case <-d.done:case <-ctx.Done():return ctx.Err()}
+ // A bounded asynchronous cleanup lets SCM report a timeout honestly.
+ d.mu.Lock()
+ if d.cleanup==nil{
+  d.cleanup=make(chan struct{})
+  go func(){e:=d.backend.Disconnect(false);d.mu.Lock();d.cleanupErr=e;close(d.cleanup);d.mu.Unlock()}()
+ }
+ done:=d.cleanup;d.mu.Unlock()
+ select{case <-done:d.mu.Lock();defer d.mu.Unlock();return d.cleanupErr;case <-ctx.Done():return ctx.Err()}
+}

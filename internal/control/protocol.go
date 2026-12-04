@@ -4,23 +4,31 @@ package control
 import("bufio";"encoding/json";"errors";"io";"strings")
 const Version=1
 const MaxFrame=4096
-type Request struct{ Version int `json:"version"`; Operation string `json:"operation"` }
+type Request struct{ Version int `json:"version"`; Operation string `json:"operation"`; ProfileID string `json:"profileId,omitempty"` }
 type Response struct{
  Version int `json:"version"`
  State string `json:"state"`
  Protection string `json:"protection"`
  CanConnect bool `json:"canConnect"`
+ Busy bool `json:"busy,omitempty"`
+ Generation uint64 `json:"generation,omitempty"`
  ErrorCode string `json:"errorCode,omitempty"`
 }
 func DevelopmentStatus()Response{return Response{Version:Version,State:"Disconnected",Protection:"Not implemented",CanConnect:false}}
-func Handle(r io.Reader,status func()Response)Response{
- bad:=func(code string)Response{return Response{Version:Version,State:"Unknown",Protection:"Unknown",ErrorCode:code}}
+func badResponse(code string)Response{return Response{Version:Version,State:"Unknown",Protection:"Unknown",ErrorCode:code}}
+func HandleCommand(r io.Reader,dispatch func(Request)Response)Response{
  line,e:=bufio.NewReaderSize(r,MaxFrame).ReadSlice('\n')
- if e!=nil||len(line)>=MaxFrame{return bad("INVALID_FRAME")}
+ if e!=nil||len(line)>=MaxFrame{return badResponse("INVALID_FRAME")}
  d:=json.NewDecoder(strings.NewReader(string(line)));d.DisallowUnknownFields()
  var req Request
- if d.Decode(&req)!=nil||d.Decode(new(any))!=io.EOF||req.Version!=Version{return bad("INVALID_REQUEST")}
- switch req.Operation{case "status":return status();case "connect","disconnect","switch":return bad("NETWORK_BACKEND_NOT_READY");default:return bad("UNSUPPORTED_OPERATION")}
+ if d.Decode(&req)!=nil||d.Decode(new(any))!=io.EOF||req.Version!=Version{return badResponse("INVALID_REQUEST")}
+ if req.Operation=="status"&&req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
+ return dispatch(req)
+}
+func Handle(r io.Reader,status func()Response)Response{
+ return HandleCommand(r,func(req Request)Response{
+  switch req.Operation{case "status":return status();case "connect","disconnect","switch":return badResponse("NETWORK_BACKEND_NOT_READY");default:return badResponse("UNSUPPORTED_OPERATION")}
+ })
 }
 func Write(w io.Writer,v Response)error{
  if v.Version!=Version{return errors.New("invalid response version")}

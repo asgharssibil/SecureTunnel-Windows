@@ -1,3 +1,5 @@
 # Known issues
 
 Development only. AWG S4 regression, native three-engine scoped route switching, scoped WFP IPv4/IPv6 payload enforcement, exact WFP readback and process-exit recovery all passed (8511946). New live committed-policy verification and recovery from missing rules await CI. Scope remains limited to the test executable. No system-wide kill switch, boot-time or reboot qualification yet. Main service still refuses production VPN connections. Need protected installer-owned directories, global and packet-layer rules, actual end-to-end remote data-path validation, DNS leakage tests, split tunneling, GUI control, QR/browser, signed installer/update. No stable release authorized.
+
+Scoped live policy loss and journal recovery now passed (47307310559). New asynchronous command dispatcher is not enabled in the production service. Requires trusted profile provisioning, global guard qualification and actual integration. Sing-box transient traffic failure still under diagnostic retest.
