@@ -29,19 +29,36 @@ int wmain(){
  DWORD index=0;st::InterfaceIdentity loop{};
  if(GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&aa),&index)||ConvertInterfaceIndexToLuid(index,&loop.luid)||ConvertInterfaceLuidToGuid(&loop.luid,&loop.guid))return 5;
  DWORD hold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
- bool blocked=!hold&&!st::VerifyTunnelPolicy(k,true,nullptr,nullptr,nullptr)&&!Connect4(aa)&&!Connect4(bb);
+ bool blocked=!hold&&!st::VerifyTunnelPolicy(k,path,nullptr,nullptr,nullptr)&&!Connect4(aa)&&!Connect4(bb);
  st::Endpoint ep{};ep.executable=path;ep.family=AF_INET;ep.protocol=IPPROTO_TCP;ep.port=ntohs(aa.sin_port);ep.ipv4=aa.sin_addr;
  DWORD narrow=st::ApplyTunnelPolicy(k,path,&ep,&loop,nullptr);
- bool endpoint=!narrow&&!st::VerifyTunnelPolicy(k,true,&ep,&loop,nullptr)&&Connect4(aa)&&!Connect4(bb);
+ bool endpoint=!narrow&&!st::VerifyTunnelPolicy(k,path,&ep,&loop,nullptr)&&Connect4(aa)&&!Connect4(bb);
+ // Deliberately request readback for incorrect conditions without editing
+ // the existing policy. A condition-count-only implementation accepts them.
+ st::Endpoint altered=ep;altered.port=ntohs(bb.sin_port);
+ bool badPort=st::VerifyTunnelPolicy(k,path,&altered,&loop,nullptr)!=0;
+ altered=ep;altered.protocol=IPPROTO_UDP;
+ bool badProtocol=st::VerifyTunnelPolicy(k,path,&altered,&loop,nullptr)!=0;
+ altered=ep;InetPtonW(AF_INET,L"127.0.0.2",&altered.ipv4);
+ bool badIP=st::VerifyTunnelPolicy(k,path,&altered,&loop,nullptr)!=0;
+ wchar_t systemDir[MAX_PATH]{},wrongExe[MAX_PATH]{};
+ UINT sn=GetSystemDirectoryW(systemDir,MAX_PATH);
+ bool badScope=false;
+ if(sn&&sn<MAX_PATH&&swprintf_s(wrongExe,MAX_PATH,L"%ls\\cmd.exe",systemDir)>0){
+  altered=ep;altered.executable=wrongExe;
+  badScope=st::VerifyTunnelPolicy(k,wrongExe,&altered,&loop,nullptr)!=0;
+ }
+ bool exact=badPort&&badProtocol&&badIP&&badScope&&Connect4(aa)&&!Connect4(bb);
+ std::printf("Exact policy readback rejects wrong port=%s protocol=%s IP=%s executable=%s\n",badPort?"PASS":"FAIL",badProtocol?"PASS":"FAIL",badIP?"PASS":"FAIL",badScope?"PASS":"FAIL");
  // Invalid identity must not disturb the previous policy.
  st::InterfaceIdentity wrong=loop;CoCreateGuid(&wrong.guid);
  bool rejected=st::ApplyTunnelPolicy(k,path,&ep,&wrong,nullptr)==ERROR_INVALID_PARAMETER&&Connect4(aa)&&!Connect4(bb);
  DWORD tunnel=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,&loop);
- bool permit=!tunnel&&!st::VerifyTunnelPolicy(k,true,nullptr,nullptr,&loop)&&Connect4(aa)&&Connect4(bb);
+ bool permit=!tunnel&&!st::VerifyTunnelPolicy(k,path,nullptr,nullptr,&loop)&&Connect4(aa)&&Connect4(bb);
  DWORD rehold=st::ApplyTunnelPolicy(k,path,nullptr,nullptr,nullptr);
  bool heldAgain=!rehold&&!Connect4(aa)&&!Connect4(bb);
  DWORD clean=st::RemoveTunnelPolicy(k);
  bool restored=!clean&&Connect4(aa)&&Connect4(bb);
  std::printf("Interface policy: hold=%s endpoint=%s reject stale identity=%s tunnel=%s rehold=%s release=%s (errors %lu,%lu,%lu,%lu,%lu)\n",blocked?"PASS":"FAIL",endpoint?"PASS":"FAIL",rejected?"PASS":"FAIL",permit?"PASS":"FAIL",heldAgain?"PASS":"FAIL",restored?"PASS":"FAIL",hold,narrow,tunnel,rehold,clean);
- return blocked&&endpoint&&rejected&&permit&&heldAgain&&restored?0:6;
+ return blocked&&endpoint&&exact&&rejected&&permit&&heldAgain&&restored?0:6;
 }

@@ -32,7 +32,7 @@ struct TunnelKeys { Keys base; GUID tunnel4; GUID tunnel6; };
 struct InterfaceIdentity { NET_LUID luid; GUID guid; };
 DWORD ApplyTunnelPolicy(const TunnelKeys&,const wchar_t* scope,const Endpoint* endpoint,
                         const InterfaceIdentity* physical,const InterfaceIdentity* tunnel);
-DWORD VerifyTunnelPolicy(const TunnelKeys&,bool scoped,const Endpoint* endpoint,
+DWORD VerifyTunnelPolicy(const TunnelKeys&,const wchar_t* scope,const Endpoint* endpoint,
                          const InterfaceIdentity* physical,const InterfaceIdentity* tunnel);
 DWORD RemoveTunnelPolicy(const TunnelKeys&);
 }

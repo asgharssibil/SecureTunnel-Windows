@@ -143,15 +143,47 @@ DWORD DeleteTunnelFilters(HANDLE h,const TunnelKeys& k){
  for(const auto& id:ids){DWORD e=DeleteOwned(h,k.base,id);if(e)return e;}
  return 0;
 }
-DWORD VerifyLuid(HANDLE h,const GUID& key,UINT64 expected){
- FWPM_FILTER0* f=nullptr;DWORD e=FwpmFilterGetByKey0(h,&key,&f);if(e)return e;
- bool ok=false;
- if(f)for(UINT32 j=0;j<f->numFilterConditions;j++){
-  const auto& c=f->filterCondition[j];
-  if(IsEqualGUID(c.fieldKey,FWPM_CONDITION_IP_LOCAL_INTERFACE)&&c.matchType==FWP_MATCH_EQUAL&&
-   c.conditionValue.type==FWP_UINT64&&c.conditionValue.uint64&&*c.conditionValue.uint64==expected)ok=true;
+bool EqualCondition(const FWPM_FILTER_CONDITION0& a,const FWPM_FILTER_CONDITION0& b){
+ if(!IsEqualGUID(a.fieldKey,b.fieldKey)||a.matchType!=b.matchType||a.conditionValue.type!=b.conditionValue.type)return false;
+ const auto& x=a.conditionValue;const auto& y=b.conditionValue;
+ switch(x.type){
+ case FWP_UINT8:return x.uint8==y.uint8;
+ case FWP_UINT16:return x.uint16==y.uint16;
+ case FWP_UINT32:return x.uint32==y.uint32;
+ case FWP_UINT64:return x.uint64&&y.uint64&&*x.uint64==*y.uint64;
+ case FWP_BYTE_ARRAY16_TYPE:return x.byteArray16&&y.byteArray16&&memcmp(x.byteArray16->byteArray16,y.byteArray16->byteArray16,16)==0;
+ case FWP_BYTE_BLOB_TYPE:return x.byteBlob&&y.byteBlob&&x.byteBlob->size==y.byteBlob->size&&
+  x.byteBlob->data&&y.byteBlob->data&&memcmp(x.byteBlob->data,y.byteBlob->data,x.byteBlob->size)==0;
+ default:return false;
+ }
+}
+// Verify complete condition values, not just condition count. WFP may
+// normalize the order of conditions, so compare a one-to-one set.
+DWORD VerifyExact(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,
+ FWP_ACTION_TYPE action,UINT8 weight,const FWPM_FILTER_CONDITION0* conditions,UINT32 count,bool present){
+ FWPM_FILTER0* f=nullptr;DWORD e=FwpmFilterGetByKey0(h,&id,&f);
+ if(!present&&e==FWP_E_FILTER_NOT_FOUND)return 0;
+ if(e)return e;
+ bool ok=present&&f&&count<=5&&IsEqualGUID(f->subLayerKey,k.sublayer)&&IsEqualGUID(f->layerKey,layer)&&
+ f->displayData.name&&wcscmp(f->displayData.name,owner)==0&&f->action.type==action&&
+ f->flags==FWPM_FILTER_FLAG_PERSISTENT&&f->weight.type==FWP_UINT8&&f->weight.uint8==weight&&
+ f->numFilterConditions==count&&(count==0||f->filterCondition);
+ bool used[5]{};
+ if(ok)for(UINT32 i=0;i<count;i++){
+  bool found=false;
+  for(UINT32 j=0;j<count;j++)if(!used[j]&&EqualCondition(f->filterCondition[j],conditions[i])){used[j]=true;found=true;break;}
+  if(!found){ok=false;break;}
  }
  if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));return ok?0:ERROR_INVALID_DATA;
+}
+void EndpointConditions(const Endpoint& ep,FWP_BYTE_BLOB* app,UINT64* physicalLuid,
+ FWP_BYTE_ARRAY16& ip6,FWPM_FILTER_CONDITION0 (&c)[5]){
+ c[0]=App(app);c[1]=InterfaceCondition(physicalLuid);
+ c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[2].matchType=FWP_MATCH_EQUAL;
+ if(ep.family==AF_INET){c[2].conditionValue.type=FWP_UINT32;c[2].conditionValue.uint32=ntohl(ep.ipv4.S_un.S_addr);}
+ else{memcpy(ip6.byteArray16,&ep.ipv6,16);c[2].conditionValue.type=FWP_BYTE_ARRAY16_TYPE;c[2].conditionValue.byteArray16=&ip6;}
+ c[3].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;c[3].matchType=FWP_MATCH_EQUAL;c[3].conditionValue.type=FWP_UINT16;c[3].conditionValue.uint16=ep.port;
+ c[4].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[4].matchType=FWP_MATCH_EQUAL;c[4].conditionValue.type=FWP_UINT8;c[4].conditionValue.uint8=ep.protocol;
 }
 }
 DWORD ApplyTunnelPolicy(const TunnelKeys& k,const wchar_t* scope,const Endpoint* ep,
@@ -171,13 +203,8 @@ DWORD ApplyTunnelPolicy(const TunnelKeys& k,const wchar_t* scope,const Endpoint*
  if((e=Add(s.h,k.base,k.base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,blockConditions,blockCount)))return e;
  if(ep){
   UINT64 physicalLuid=physical->luid.Value;
-  FWPM_FILTER_CONDITION0 c[5]{};c[0]=App(allowed.p);c[1]=InterfaceCondition(&physicalLuid);
-  c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[2].matchType=FWP_MATCH_EQUAL;
-  FWP_BYTE_ARRAY16 ip6{};
-  if(ep->family==AF_INET){c[2].conditionValue.type=FWP_UINT32;c[2].conditionValue.uint32=ntohl(ep->ipv4.S_un.S_addr);}
-  else{memcpy(ip6.byteArray16,&ep->ipv6,16);c[2].conditionValue.type=FWP_BYTE_ARRAY16_TYPE;c[2].conditionValue.byteArray16=&ip6;}
-  c[3].fieldKey=FWPM_CONDITION_IP_REMOTE_PORT;c[3].matchType=FWP_MATCH_EQUAL;c[3].conditionValue.type=FWP_UINT16;c[3].conditionValue.uint16=ep->port;
-  c[4].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[4].matchType=FWP_MATCH_EQUAL;c[4].conditionValue.type=FWP_UINT8;c[4].conditionValue.uint8=ep->protocol;
+  FWPM_FILTER_CONDITION0 c[5]{};FWP_BYTE_ARRAY16 ip6{};
+  EndpointConditions(*ep,allowed.p,&physicalLuid,ip6,c);
   e=ep->family==AF_INET?Add(s.h,k.base,k.base.permit4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,15,c,5):Add(s.h,k.base,k.base.permit6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,15,c,5);
   if(e)return e;
  }
@@ -190,21 +217,34 @@ DWORD ApplyTunnelPolicy(const TunnelKeys& k,const wchar_t* scope,const Endpoint*
  }
  return tx.Commit();
 }
-DWORD VerifyTunnelPolicy(const TunnelKeys& k,bool scoped,const Endpoint* ep,
+DWORD VerifyTunnelPolicy(const TunnelKeys& k,const wchar_t* scope,const Endpoint* ep,
                          const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
- if(!validPolicy(k,ep,physical,tunnel))return ERROR_INVALID_PARAMETER;
- Session s;DWORD e=s.Open();if(e)return e;
+ if(!validPolicy(k,ep,physical,tunnel)||(scope&&!*scope))return ERROR_INVALID_PARAMETER;
+ Blob scoped,allowed;DWORD e=0;
+ if(scope&&(e=FwpmGetAppIdFromFileName0(scope,&scoped.p)))return e;
+ if(ep){
+  if((e=FwpmGetAppIdFromFileName0(ep->executable,&allowed.p)))return e;
+  if(scope&&(scoped.p->size!=allowed.p->size||memcmp(scoped.p->data,allowed.p->data,scoped.p->size)))return ERROR_ACCESS_DENIED;
+ }
+ Session s;if((e=s.Open()))return e;
+ // Keep the entire readback in a single read-only WFP transaction.
+ Tx tx{s.h};e=FwpmTransactionBegin0(s.h,FWPM_TXN_READ_ONLY);if(e)return e;tx.pending=true;
  bool exists=false;if((e=CheckSublayer(s.h,k.base,exists)))return e;if(!exists)return ERROR_NOT_FOUND;
- if((e=VerifyOne(s.h,k.base,k.base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,scoped?1:0,true)))return e;
- if((e=VerifyOne(s.h,k.base,k.base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,scoped?1:0,true)))return e;
+ FWPM_FILTER_CONDITION0 block{};if(scope)block=App(scoped.p);
+ UINT32 blockCount=scope?1u:0u;
+ if((e=VerifyExact(s.h,k.base,k.base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,1,&block,blockCount,true)))return e;
+ if((e=VerifyExact(s.h,k.base,k.base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,&block,blockCount,true)))return e;
  bool p4=ep&&ep->family==AF_INET,p6=ep&&ep->family==AF_INET6;
- if((e=VerifyOne(s.h,k.base,k.base.permit4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,5,p4)))return e;
- if((e=VerifyOne(s.h,k.base,k.base.permit6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,5,p6)))return e;
- if(ep&&(e=VerifyLuid(s.h,p4?k.base.permit4:k.base.permit6,physical->luid.Value)))return e;
- if((e=VerifyOne(s.h,k.base,k.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,scoped?2:1,tunnel!=nullptr)))return e;
- if((e=VerifyOne(s.h,k.base,k.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,scoped?2:1,tunnel!=nullptr)))return e;
- if(tunnel&&((e=VerifyLuid(s.h,k.tunnel4,tunnel->luid.Value))||(e=VerifyLuid(s.h,k.tunnel6,tunnel->luid.Value))))return e;
- return 0;
+ FWPM_FILTER_CONDITION0 endpoint[5]{};FWP_BYTE_ARRAY16 ip6{};UINT64 physicalLuid=0;
+ if(ep){physicalLuid=physical->luid.Value;EndpointConditions(*ep,allowed.p,&physicalLuid,ip6,endpoint);}
+ if((e=VerifyExact(s.h,k.base,k.base.permit4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,15,endpoint,5,p4)))return e;
+ if((e=VerifyExact(s.h,k.base,k.base.permit6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,15,endpoint,5,p6)))return e;
+ FWPM_FILTER_CONDITION0 tc[2]{};UINT32 n=0;UINT64 tunnelLuid=0;
+ if(scope)tc[n++]=App(scoped.p);
+ if(tunnel){tunnelLuid=tunnel->luid.Value;tc[n++]=InterfaceCondition(&tunnelLuid);}
+ if((e=VerifyExact(s.h,k.base,k.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,n,tunnel!=nullptr)))return e;
+ if((e=VerifyExact(s.h,k.base,k.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,n,tunnel!=nullptr)))return e;
+ return tx.Commit();
 }
 DWORD RemoveTunnelPolicy(const TunnelKeys& k){
  if(!validTunnelKeys(k))return ERROR_INVALID_PARAMETER;

@@ -29,7 +29,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedV1(
  const st::InterfaceIdentity* tunnel){
  if(!keys||!scope||!*scope)return ERROR_INVALID_PARAMETER;
  st::Endpoint ep{};if(ip){DWORD e=BuildEndpoint(scope,ip,port,protocol,ep);if(e)return e;}
- return st::VerifyTunnelPolicy(*keys,true,ip?&ep:nullptr,physical,tunnel);
+ return st::VerifyTunnelPolicy(*keys,scope,ip?&ep:nullptr,physical,tunnel);
 }
 extern "C" __declspec(dllexport) DWORD WINAPI STRemoveScopedV1(const st::TunnelKeys* keys){
  return keys?st::RemoveTunnelPolicy(*keys):ERROR_INVALID_PARAMETER;
