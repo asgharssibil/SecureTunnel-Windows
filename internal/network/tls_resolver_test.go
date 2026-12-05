@@ -1,5 +1,5 @@
 package network
-import("context";"crypto/tls";"crypto/x509";"encoding/binary";"errors";"io";"net";"net/http";"net/http/httptest";"net/netip";"sync/atomic";"testing";"time")
+import("context";"crypto/tls";"crypto/x509";"encoding/binary";"errors";"io";"net/http";"net/http/httptest";"net/netip";"sync/atomic";"testing";"time")
 func dnsFixture(q []byte,typ uint16,address []byte)[]byte{
  b:=append([]byte(nil),q...)
  binary.BigEndian.PutUint16(b[2:],0x8180);binary.BigEndian.PutUint16(b[6:],1)
@@ -45,4 +45,13 @@ func TestTLSResolverAuthenticatedLocal(t *testing.T){
  r.ServerName="wrong.example";if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=1{t.Fatal("TLS identity bypass")}
  r.ServerName="example.com";r.Authorize=func(context.Context,netip.AddrPort)error{return errors.New("guard not active")}
  if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=1{t.Fatal("unguarded DNS query")}
+}
+
+func TestDNSRejectsUnrelatedAnswer(t *testing.T){
+ q,e:=dnsQuery("vpn.example.test",1);if e!=nil{t.Fatal(e)}
+ b:=dnsFixture(q,1,[]byte{192,0,2,10})
+ // Point the answer owner to the second label, not the queried name.
+ b[len(q)+1]=16
+ a,e:=dnsAnswers(q,b,"vpn.example.test",1)
+ if e!=nil||len(a)!=0{t.Fatal("unrelated answer accepted",e)}
 }

@@ -61,3 +61,5 @@ Added unprivileged provisioning client with SCM PID verification before secret t
 b375436: all three workflows passed. Added offline endpoint extraction/validation for all eight supported native and proxy protocols, with trusted resolver injection, no implicit OS DNS, no SNI/Host-header DNS lookup, literal bypass, bounded answers, IPv4 preference with IPv6 fallback and original AWG preservation. Full compiler validation precedes lookup. Actual guarded resolver not yet installed; CI pending.
 
 Added explicit numeric-endpoint DNS-over-TLS resolver with source binding, TLS identity validation, mandatory pre/post guard authorization, bounded A/AAAA response parsing, response ID/question checks, CNAME-chain validation, no OS resolver/UDP fallback. Local TLS fixture and malformed response/guard rejection tests added. This component is not provisioned with a public resolver or connected to global WFP yet. CI pending.
+
+Run 47557523583 failed Linux and Windows vet due to unused net import in TLS resolver test; other two workflows passed. Removed unused import without removing tests and added unrelated DNS answer regression. CI pending.
