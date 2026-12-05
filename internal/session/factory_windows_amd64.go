@@ -25,6 +25,7 @@ type Factory struct{
  bins Binaries
  root string
  plans map[string]Plan
+ store *PlanStore
  probe ProbeFor
  dataProbe ProbeFor
  failure engine.Failure
@@ -47,11 +48,22 @@ func NewDataVerifiedFactory(b Binaries,root string,plans []Plan,route,data Probe
  if data==nil{return nil,errors.New("missing data path probe")}
  f,e:=NewFactory(b,root,plans,route,fail);if e!=nil{return nil,e};f.dataProbe=data;return f,nil
 }
+// NewStoreFactory connects newly provisioned immutable profiles to the
+// engine manager without restarting the service. Store and session roots
+// must be distinct, protected installer-owned directories.
+func NewStoreFactory(b Binaries,root string,store *PlanStore,route,data ProbeFor,fail engine.Failure)(*Factory,error){
+ if store==nil||!filepath.IsAbs(root)||filepath.Clean(root)!=root||root==store.root||route==nil||fail==nil{return nil,errors.New("invalid store factory")}
+ return &Factory{bins:b,root:root,store:store,probe:route,dataProbe:data,failure:fail},nil
+}
+func(f *Factory)lookupPlan(id string)(Plan,error){
+ if f.store!=nil{return f.store.LookupPlan(id)}
+ p,ok:=f.plans[id];if !ok{return Plan{},errors.New("profile unavailable")};return p,nil
+}
 func(f *Factory)Lookup(id string)(lifecycle.Profile,error){
- p,ok:=f.plans[id];if !ok{return lifecycle.Profile{},errors.New("profile unavailable")};return p.target,nil
+ p,e:=f.lookupPlan(id);if e!=nil{return lifecycle.Profile{},e};return p.target,nil
 }
 func(f *Factory)Plan(p lifecycle.Profile)(Plan,error){
- v,ok:=f.plans[p.ID];if !ok||v.target!=p{return Plan{},errors.New("profile unavailable")};return v,nil
+ v,e:=f.lookupPlan(p.ID);if e!=nil||v.target!=p{return Plan{},errors.New("profile unavailable")};return v,nil
 }
 func(f *Factory)Validate(ctx context.Context,p lifecycle.Profile)error{
  if e:=ctx.Err();e!=nil{return e}

@@ -18,6 +18,8 @@ type Plan struct {
  endpoint netip.AddrPort
  tcp,udp bool
  config string
+ original,protocol string
+ dns netip.Addr
 }
 func(p Plan)Target()lifecycle.Profile{return p.target}
 func(p Plan)Endpoint()netip.AddrPort{return p.endpoint}
@@ -35,7 +37,7 @@ func validID(s string)bool{
 func Compile(id,protocol,raw string,resolved,dns netip.Addr)(Plan,error){
  bad:=errors.New("connection plan rejected")
  if !validID(id){return Plan{},bad}
- p:=Plan{target:lifecycle.Profile{ID:id}}
+ p:=Plan{target:lifecycle.Profile{ID:id},original:raw,protocol:protocol,dns:dns}
  switch protocol{
  case "AmneziaWG","WireGuard":
   w,ep,e:=profile.ResolveWireEndpoint(raw,protocol=="AmneziaWG",resolved)
