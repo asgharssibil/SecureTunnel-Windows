@@ -28,7 +28,7 @@ func expectedProvisionServer(c net.Conn)bool{
 }
 // ProvisionCandidate is intentionally separate from connection commands.
 // It never writes secrets to stdout, argv or a pipe not owned by the SCM
-// service. The production SCM has not exposed this endpoint yet.
+// service. Only the explicit provision-only development SCM exposes this endpoint.
 func ProvisionCandidate(ctx context.Context,p ProvisionRequest)error{
  return provisionCandidate(ctx,ProvisionPipeName,p,expectedProvisionServer)
 }

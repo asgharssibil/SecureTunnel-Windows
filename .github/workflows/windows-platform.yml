@@ -20,6 +20,12 @@ jobs:
       - name: Exercise actual Windows SCM service
         shell: pwsh
         run: ./scripts/test-scm.ps1
+      - name: Exercise SCM-authenticated profile provisioning
+        shell: pwsh
+        run: |
+          go build -mod=readonly -trimpath -o SecureTunnel.Profiles.exe ./cmd/stprofiles
+          if ($LASTEXITCODE -ne 0) { throw 'profile helper build failed' }
+          ./scripts/test-scm-provision.ps1
   desktop:
     runs-on: windows-2022
     timeout-minutes: 15

@@ -6,8 +6,8 @@ type ProvisionHandler func(context.Context,ProvisionRequest)error
 // ServeProvision is deliberately separate from the existing command pipe.
 // Authenticate after reading the bounded frame, before accessing a registry.
 // Only one provision operation can be active; no queued writes or client
-// impersonation during processing. The production SCM does not expose this
-// listener until trusted bootstrap and provisioning are integrated.
+// impersonation during processing. The provision-only development SCM may expose this
+// listener for literal endpoints; production connection is not enabled.
 func ServeProvision(ctx context.Context,l net.Listener,sid string,handler ProvisionHandler)error{
  if l==nil{return errors.New("missing provision listener")}
  defer l.Close()
