@@ -93,13 +93,13 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  if v,ok:=m.guard.(GuardVerifier);ok{
   if err=m.invoke(func(c context.Context)error{return v.VerifyCommitted(c,p)});err!=nil{return m.reholdAbort("GUARD_READBACK_FAILED")}
  }
- if m.mode==Off{
-  // Off means no persistent connected-session block. Keep the temporary
-  // transition hold until start and policy readback succeeded.
-  if err=m.invoke(m.guard.Release);err!=nil{return m.reholdAbort("GUARD_RELEASE_FAILED")}
- }
  if v,ok:=replacement.(DataPathVerifier);ok{
   if err=m.invoke(v.VerifyDataPath);err!=nil{return m.reholdAbort("DATA_PATH_VERIFICATION_FAILED")}
+ }
+ if m.mode==Off{
+  // Off disables persistent connected-session blocking, not the
+  // transition guard. Never release before authenticated payload proof.
+  if err=m.invoke(m.guard.Release);err!=nil{return m.reholdAbort("GUARD_RELEASE_FAILED")}
  }
  m.publish(Connected,"",p);return nil
 }

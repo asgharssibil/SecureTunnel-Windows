@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     }
     private void UpdateControls(){
         if(ConnectButton==null||DisconnectButton==null||ConnectionProfile==null)return;
-        ConnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&ConnectionProfile.SelectedItem is ProfileItem;
+        ConnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&!profilesBusy&&ConnectionProfile.SelectedItem is ProfileItem;
         DisconnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&serviceState=="Connected";
         ConnectButton.Content=serviceState=="Connected"?"Switch":"Connect";
     }
@@ -28,7 +28,17 @@ public partial class MainWindow : Window
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async void ConnectClick(object sender,RoutedEventArgs e){
         if(!canConnect||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
-        await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
+        // Never initiate a connection until the selected profile has been
+        // accepted by the authenticated service. Development status still
+        // keeps Connect disabled until the production backend is qualified.
+        if(profilesBusy)return;
+        profilesBusy=true;UpdateControls();
+        try{
+            var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
+            if(provision.Error!=null){CommandState.Text="Selected profile was not accepted by the service.";return;}
+            await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
+        }catch{CommandState.Text="Profile provisioning unavailable.";}
+        finally{profilesBusy=false;UpdateControls();}
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
         if(!canConnect||serviceBusy)return;

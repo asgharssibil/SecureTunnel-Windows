@@ -15,7 +15,7 @@ internal static class ProfilesClient
 {
     public static async Task<ProfileReply> RunAsync(string operation,string? input=null,string? id=null)
     {
-        if(operation is not ("list" or "import" or "fetch" or "delete"))throw new InvalidDataException();
+        if(operation is not ("list" or "import" or "fetch" or "delete" or "provision"))throw new InvalidDataException();
         if(input!=null && Encoding.UTF8.GetByteCount(input)>8_000_000)throw new InvalidDataException();
         if(id!=null && (id.Length!=32 || !id.All(Uri.IsHexDigit)))throw new InvalidDataException();
         var info=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"SecureTunnel.Profiles.exe")){

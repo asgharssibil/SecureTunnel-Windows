@@ -21,3 +21,18 @@ func TestDataProbeFailureReholds(t *testing.T){
  if e=m.Switch(context.Background(),a);e==nil||m.Status().ErrorCode!="DATA_PATH_VERIFICATION_FAILED"{t.Fatal("payload failure accepted")}
  n:=len(f.events);if f.events[n-2]!="hold"||f.events[n-1]!="stop"{t.Fatal(f.events)}
 }
+
+func TestOffKeepsTransitionGuardUntilPayloadProof(t *testing.T){
+ for _,fail:=range []bool{false,true}{
+  f:=&fake{};if fail{f.fail="payload"}
+  m,e:=NewDataVerifiedManager(context.Background(),modeGuard{f},dataFactory{f},time.Second,Off);if e!=nil{t.Fatal(e)}
+  e=m.Switch(context.Background(),a)
+  if (e!=nil)!=fail{t.Fatal("unexpected switch result",e)}
+  n:=len(f.events)
+  if fail{
+   if n<4||f.events[n-4]!="payload"||f.events[n-3]!="hold"||f.events[n-2]!="stop"||f.events[n-1]!="release"{t.Fatal(f.events)}
+  }else if n<2||f.events[n-2]!="payload"||f.events[n-1]!="release"{t.Fatal(f.events)}
+  releases:=0;for _,event:=range f.events{if event=="release"{releases++}}
+  if releases!=1{t.Fatal("premature release",f.events)}
+ }
+}
