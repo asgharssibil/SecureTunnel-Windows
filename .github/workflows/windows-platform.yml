@@ -13,7 +13,7 @@ jobs:
       - name: Build service and test ACL pipe
         shell: pwsh
         run: |
-          go test -mod=readonly -race -v ./internal/control ./internal/storage ./internal/vault
+          go test -mod=readonly -race -v ./internal/control ./internal/storage ./internal/vault ./internal/staging ./internal/session
           if ($LASTEXITCODE -ne 0) { throw 'service tests failed' }
           go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
           if ($LASTEXITCODE -ne 0) { throw 'service build failed' }

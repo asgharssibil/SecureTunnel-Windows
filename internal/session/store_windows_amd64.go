@@ -22,6 +22,8 @@ type PlanStore struct{
  root string
  plans map[string]Plan
  total int64
+ lease *staging.ProtectedRoot
+ closed bool
 }
 const maxRegistryBytes=64_000_000
 func OpenPlanStore(root string)(*PlanStore,error){
@@ -41,6 +43,19 @@ func OpenPlanStore(root string)(*PlanStore,error){
   s.plans[id]=p
  }
  return s,nil
+}
+// OpenProtectedPlanStore is the installer-owned variant. Hold the root
+// lease throughout all operations; ordinary CI fixtures may use OpenPlanStore.
+func OpenProtectedPlanStore(root string)(*PlanStore,error){
+ lease,e:=staging.OpenProtectedRoot(root);if e!=nil{return nil,e}
+ s,e:=OpenPlanStore(lease.Path());if e!=nil{lease.Close();return nil,e}
+ s.lease=lease;return s,nil
+}
+func(s *PlanStore)Close(){
+ s.mu.Lock();defer s.mu.Unlock()
+ s.closed=true
+ if s.lease!=nil{s.lease.Close();s.lease=nil}
+ s.plans=nil
 }
 type planRecord struct{
  Version int `json:"version"`
@@ -65,6 +80,7 @@ func(s *PlanStore)Store(ctx context.Context,p Plan)error{
  defer func(){for i:=range b{b[i]=0}}()
  s.mu.Lock();defer s.mu.Unlock()
  if e=ctx.Err();e!=nil{return e}
+ if s.closed{return bad}
  if old,ok:=s.plans[entry.ID];ok{
   if old==p{return nil} // idempotent retry of the same accepted candidate
   return bad
@@ -77,5 +93,5 @@ func(s *PlanStore)Store(ctx context.Context,p Plan)error{
 }
 func(s *PlanStore)LookupPlan(id string)(Plan,error){
  s.mu.RLock();defer s.mu.RUnlock()
- p,ok:=s.plans[id];if !ok{return Plan{},errors.New("profile unavailable")};return p,nil
+ p,ok:=s.plans[id];if s.closed||!ok{return Plan{},errors.New("profile unavailable")};return p,nil
 }
