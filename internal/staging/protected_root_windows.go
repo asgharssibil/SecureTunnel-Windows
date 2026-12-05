@@ -31,7 +31,10 @@ func rootPath(path string)bool{
 func pinDirectory(path string,root bool)(windows.Handle,error){
  bad:=errors.New("protected directory unavailable")
  p,e:=windows.UTF16PtrFromString(path);if e!=nil{return 0,bad}
- access:=uint32(windows.FILE_READ_ATTRIBUTES);if root{access|=windows.READ_CONTROL}
+ // FILE_READ_ATTRIBUTES/READ_CONTROL alone are metadata-only accesses:
+ // Windows can ignore share restrictions for such handles. Request
+ // directory data access so this is a real non-delete-sharing lease.
+ access:=uint32(windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES);if root{access|=windows.READ_CONTROL}
  h,e:=windows.CreateFile(p,access,windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,nil,windows.OPEN_EXISTING,windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,0)
  if e!=nil{return 0,bad}
  ok:=false;defer func(){if !ok{windows.CloseHandle(h)}}()

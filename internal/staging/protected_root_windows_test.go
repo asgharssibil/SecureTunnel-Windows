@@ -8,10 +8,15 @@ func TestProtectedRoot(t *testing.T){
  defer r.Close()
  if r.Path()!=path{t.Fatal("root identity")}
  if _,e=CreateProtectedRoot(path);e==nil{t.Fatal("existing directory taken over")}
- if e=os.Rename(path,filepath.Join(parent,"retired"));e==nil{t.Fatal("leased directory renamed")}
+ retired:=filepath.Join(parent,"retired")
+ if e=os.Rename(path,retired);e==nil{r.Close();_ = os.Rename(retired,path);t.Fatal("leased directory renamed")}
+ // Verify the denial is not merely a general rename/ACL failure. Once
+ // all leases are released, the same administrator can rename the root.
  if e=Create(filepath.Join(path,"sample.dpapi"),[]byte("synthetic"));e!=nil{t.Fatal(e)}
  second,e:=OpenProtectedRoot(path);if e!=nil{t.Fatal(e)}
  second.Close();r.Close()
+ if e=os.Rename(path,retired);e!=nil{t.Fatal("rename still denied after lease release",e)}
+ if e=os.Rename(retired,path);e!=nil{t.Fatal("restore directory name",e)}
  if e=os.Remove(filepath.Join(path,"sample.dpapi"));e!=nil{t.Fatal(e)}
  if e=os.Remove(path);e!=nil{t.Fatal(e)}
  if _,e=OpenProtectedRoot(parent);e==nil{t.Fatal("ordinary temp directory accepted")}
