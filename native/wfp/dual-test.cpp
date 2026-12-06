@@ -29,16 +29,30 @@ static bool UDP(const sockaddr_in& a,Sock& listener,char token){
  char got=0;return recv(listener.s,&got,1,0)==1&&got==token;
 }
 int wmain(){
- WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))return 1;
- wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return 2;
- Sock a,b,ua,ub;sockaddr_in aa{},bb{};if(!TCPListen(a,aa)||!TCPListen(b,bb)||!UDPListen(ua,aa)||!UDPListen(ub,bb))return 3;
- if(!TCP(aa)||!TCP(bb)||!UDP(aa,ua,'a')||!UDP(bb,ub,'b'))return 4;
+ WSADATA data{};int startup=WSAStartup(MAKEWORD(2,2),&data);if(startup){std::printf("WSAStartup failed: %d\n",startup);return 1;}
+ wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768){std::printf("Module path failed: %lu\n",GetLastError());return 2;}
+ Sock a,b,ua,ub;sockaddr_in aa{},bb{};// TCP ephemeral ports may already be occupied in the independent UDP namespace.
+ // Allocate both protocols as a pair; retry only fixture allocation, never policy assertions.
+ auto pair=[](Sock& tcp,Sock& udp,sockaddr_in& addr){
+  for(int attempt=0;attempt<16;attempt++){
+   if(TCPListen(tcp,addr)&&UDPListen(udp,addr))return true;
+   std::printf("Fixture allocation attempt %d failed: %d\n",attempt+1,WSAGetLastError());
+   if(tcp.s!=INVALID_SOCKET)closesocket(tcp.s);
+   if(udp.s!=INVALID_SOCKET)closesocket(udp.s);
+   tcp.s=udp.s=INVALID_SOCKET;addr={};
+  }
+  return false;
+ };
+ if(!pair(a,ua,aa)||!pair(b,ub,bb))return 3;
+ bool baseTA=TCP(aa),baseTB=TCP(bb),baseUA=UDP(aa,ua,'a'),baseUB=UDP(bb,ub,'b');
+ std::printf("Dual baseline TCP=%d/%d UDP=%d/%d\n",baseTA,baseTB,baseUA,baseUB);
+ if(!baseTA||!baseTB||!baseUA||!baseUB)return 4;
  st::DualTunnelKeys k{};
  GUID* ids[]={&k.base.base.sublayer,&k.base.base.block4,&k.base.base.block6,&k.base.base.permit4,&k.base.base.permit6,&k.base.tunnel4,&k.base.tunnel6,&k.udp4,&k.udp6};
- for(auto id:ids)if(FAILED(CoCreateGuid(id)))return 5;
+ for(auto id:ids){HRESULT hr=CoCreateGuid(id);if(FAILED(hr)){std::printf("GUID creation failed: 0x%08lx\n",static_cast<unsigned long>(hr));return 5;}}
  struct Cleanup{st::DualTunnelKeys& k;~Cleanup(){st::RemoveDualTunnelPolicy(k);}}cleanup{k};
  DWORD index=0;st::InterfaceIdentity loop{};
- if(GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&aa),&index)||ConvertInterfaceIndexToLuid(index,&loop.luid)||ConvertInterfaceLuidToGuid(&loop.luid,&loop.guid))return 6;
+ DWORD route=GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&aa),&index);if(!route)route=ConvertInterfaceIndexToLuid(index,&loop.luid);if(!route)route=ConvertInterfaceLuidToGuid(&loop.luid,&loop.guid);if(route){std::printf("Loopback identity failed: %lu\n",route);return 6;}
  st::Endpoint ep{};ep.executable=path;ep.family=AF_INET;ep.protocol=IPPROTO_TCP;ep.port=ntohs(aa.sin_port);ep.ipv4=aa.sin_addr;
  auto phase=[&](UINT32 mask,bool tcp,bool udp,char token){
   auto* e=mask?&ep:nullptr;auto* i=mask?&loop:nullptr;
