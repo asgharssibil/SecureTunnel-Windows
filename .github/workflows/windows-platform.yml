@@ -118,5 +118,8 @@ jobs:
         run: |
           $env:ST_TEST_WFP_DLL = (Resolve-Path .\SecureTunnel.Wfp.dll).Path
           $env:ST_TEST_WFP_SHA256 = (Get-FileHash $env:ST_TEST_WFP_DLL -Algorithm SHA256).Hash
-          go test -mod=readonly -v -count=1 -timeout=2m -run '^TestNativeScopedDNSBootstrap$' ./internal/session
+          go test -mod=readonly -c -o SecureTunnel.Session.Tests.exe ./internal/session
+          if ($LASTEXITCODE -ne 0) { throw 'Native session test compile failed' }
+          & .\SecureTunnel.Session.Tests.exe '-test.v' '-test.count=1' '-test.timeout=2m' '-test.run=^TestNativeScopedDNSBootstrap
+
           if ($LASTEXITCODE -ne 0) { throw 'Scoped native DNS bootstrap failed' }

@@ -31,13 +31,18 @@ func TestNativeScopedDNSBootstrap(t *testing.T){
  }()
  try:=func(a string)bool{c,e:=net.DialTimeout("tcp4",a,400*time.Millisecond);if e!=nil{return false};c.Close();return true}
  if !try(other.Addr().String()){t.Fatal("baseline failed")}
+ t.Logf("WFP scope executable: %s",scope)
+ // A distinct listener tests a newly created destination as well as the
+ // baseline destination. No success is accepted if either is reachable.
+ fresh,e:=net.Listen("tcp4","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer fresh.Close()
  ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
  if e=g.Hold(ctx,lifecycle.Profile{});e!=nil{t.Fatal(e)}
- if try(other.Addr().String()){t.Fatal("initial scoped hold failed")}
+ oldReachable,newReachable:=try(other.Addr().String()),try(fresh.Addr().String())
+ if oldReachable||newReachable{t.Fatalf("initial scoped hold failed: prior destination=%v fresh destination=%v",oldReachable,newReachable)}
  bootstrap,e:=NewScopedDNSBootstrap(netip.MustParseAddr("192.0.2.53"),g,network.TLSResolver{Server:target,ServerName:"example.com",Source:netip.MustParseAddr("127.0.0.1"),Roots:roots});if e!=nil{t.Fatal(e)}
  ip,dns,e:=bootstrap(ctx,"trojan","trojan://synthetic@vpn.example.test:443");if e!=nil||ip.String()!="192.0.2.10"||dns.String()!="192.0.2.53"{t.Fatal("guarded DNS resolution failed",e)}
  select{case e:=<-done:if e!=nil{t.Fatal(e)};case <-ctx.Done():t.Fatal("DNS fixture timeout")}
- if try(target.String())||try(other.Addr().String()){t.Fatal("temporary resolver permit retained")}
+ if try(target.String())||try(other.Addr().String())||try(fresh.Addr().String()){t.Fatal("temporary resolver permit retained")}
  if e=g.Release(ctx);e!=nil{t.Fatal(e)}
  if !try(other.Addr().String()){t.Fatal("cleanup failed")}
  t.Log("Scoped WFP hold -> authenticated DNS-over-TLS -> block-only policy -> release verified")
