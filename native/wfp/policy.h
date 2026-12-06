@@ -40,6 +40,7 @@ struct DualTunnelKeys { TunnelKeys base; GUID udp4; GUID udp6; };
 DWORD ApplyDualTunnelPolicy(const DualTunnelKeys&,const wchar_t*,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
 DWORD VerifyDualTunnelPolicy(const DualTunnelKeys&,const wchar_t*,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
 DWORD RemoveDualTunnelPolicy(const DualTunnelKeys&);
+DWORD VerifyDualPolicyAbsent(const DualTunnelKeys&);
 // Global ALE candidate, NOT complete packet/boot-time protection.
 // Never apply on a non-isolated system before qualification and recovery.
 DWORD ApplyGlobalALECandidate(const DualTunnelKeys&,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);

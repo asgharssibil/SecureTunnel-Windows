@@ -346,6 +346,21 @@ DWORD RemoveDualTunnelPolicy(const DualTunnelKeys& k){
  return tx.Commit();
 }
 
+// Read-only absence verification for the exact journaled policy keys.
+DWORD VerifyDualPolicyAbsent(const DualTunnelKeys& k){
+ if(!validDualKeys(k))return ERROR_INVALID_PARAMETER;
+ Session s;DWORD e=s.Open();if(e)return e;
+ Tx tx{s.h};e=FwpmTransactionBegin0(s.h,FWPM_TXN_READ_ONLY);if(e)return e;tx.pending=true;
+ bool exists=false;if((e=CheckSublayer(s.h,k.base.base,exists)))return e;if(exists)return ERROR_ALREADY_EXISTS;
+ const GUID* ids[]={&k.base.base.block4,&k.base.base.block6,&k.base.base.permit4,&k.base.base.permit6,&k.base.tunnel4,&k.base.tunnel6,&k.udp4,&k.udp6};
+ for(auto id:ids){
+  FWPM_FILTER0* f=nullptr;e=FwpmFilterGetByKey0(s.h,id,&f);
+  if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+  if(e!=FWP_E_FILTER_NOT_FOUND)return e?e:ERROR_ALREADY_EXISTS;
+ }
+ return tx.Commit();
+}
+
 // Separate global ALE candidate; never called by SCM or the hosted CI.
 DWORD ApplyGlobalALECandidate(const DualTunnelKeys& k,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
  return DualPolicy(k,nullptr,ep,transports,physical,tunnel,false);

@@ -78,6 +78,19 @@ jobs:
           if errorlevel 1 exit /b 1
           WfpGlobalValidation.exe
           if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /Fe:WfpRecoveryLab.exe native\wfp\recovery-lab.cpp native\wfp\policy.cpp
+          if errorlevel 1 exit /b 1
+          WfpRecoveryLab.exe --scoped "%RUNNER_TEMP%\st-lab-normal.bin" normal
+          if errorlevel 1 exit /b 1
+          WfpRecoveryLab.exe --scoped "%RUNNER_TEMP%\st-lab-crash.bin" crash
+          if errorlevel 1 exit /b 1
+          WfpRecoveryLab.exe --scoped "%RUNNER_TEMP%\st-lab-hang.bin" hang
+          if errorlevel 1 exit /b 1
+          WfpRecoveryLab.exe --recover "%RUNNER_TEMP%\st-lab-hang.bin"
+          if errorlevel 1 exit /b 1
+          rem Compile the isolated VM global variant only; NEVER execute it here.
+          cl /nologo /EHsc /std:c++17 /W4 /DST_ISOLATED_GLOBAL_LAB /Fe:WfpIsolatedGlobalLab.exe native\wfp\recovery-lab.cpp native\wfp\policy.cpp
+          if errorlevel 1 exit /b 1
           cl /nologo /EHsc /W4 /LD /Fe:SecureTunnel.Wfp.dll native\wfp\bridge.cpp native\wfp\policy.cpp
           if errorlevel 1 exit /b 1
       - name: Exercise Go lifecycle against native scoped WFP guard
