@@ -28,6 +28,8 @@ func provisionWithPolicy(bootstrap Bootstrap,store StorePlan,policy *SplitPolicy
   if bootstrap==nil||store==nil||r.Version!=control.Version||!validID(r.ProfileID){return bad}
   switch r.Protocol{case "WireGuard","AmneziaWG","vless","vmess","trojan","ss","hysteria2","tuic":default:return bad}
   if len(r.Original)==0||len(r.Original)>control.MaxProvisionFrame||ctx.Err()!=nil{return bad}
+  // Native engines cannot implement this split policy. Reject before DNS bootstrap.
+  if policy!=nil&&r.ProfileID==policy.ProfileID&&(r.Protocol=="WireGuard"||r.Protocol=="AmneziaWG"){return bad}
   ip,dns,e:=bootstrap(ctx,r.Protocol,r.Original);if e!=nil||ctx.Err()!=nil{return bad}
   p,e:=Compile(r.ProfileID,r.Protocol,r.Original,ip,dns);if e!=nil||ctx.Err()!=nil{return bad}
   if policy!=nil&&r.ProfileID==policy.ProfileID{
