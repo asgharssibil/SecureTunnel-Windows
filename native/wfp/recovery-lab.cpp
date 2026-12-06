@@ -97,13 +97,19 @@ static int supervise(const wchar_t* path,const wchar_t* behavior,bool global){
    std::puts("Worker termination unconfirmed; recover VM using journal");return 38;
   }
  }
- DWORD code=0;if(!GetExitCodeProcess(proc.h,&code))return 39;
- // Confirm the exact policy was installed before cleanup. On failure,
- // still attempt cleanup and report failure; no global firewall reset.
- bool installed=st::VerifyDualPolicyAbsent(j.keys)==ERROR_ALREADY_EXISTS;
+ DWORD code=0;bool exitKnown=GetExitCodeProcess(proc.h,&code)!=FALSE;
+ // Presence of a sublayer alone is insufficient: require exact readback
+ // of both persistent block rules and absence of every permit.
+ DWORD readback=ERROR_NOT_SUPPORTED;
+ if(!global)readback=st::VerifyDualTunnelPolicy(j.keys,exe,nullptr,0,nullptr,nullptr);
+#ifdef ST_ISOLATED_GLOBAL_LAB
+ else readback=st::VerifyGlobalALECandidate(j.keys,nullptr,0,nullptr,nullptr);
+#endif
+ bool installed=readback==0;
+ // Even an exit-code query failure must not skip cleanup after confirmed termination.
  bool removed=cleanup(j);
- bool expected=(wcscmp(behavior,L"hang")==0)?wait==WAIT_TIMEOUT:
-  wait==WAIT_OBJECT_0&&code==(wcscmp(behavior,L"crash")==0?77u:0u);
+ bool expected=exitKnown&&((wcscmp(behavior,L"hang")==0)?wait==WAIT_TIMEOUT&&code==91:
+  wait==WAIT_OBJECT_0&&code==(wcscmp(behavior,L"crash")==0?77u:0u));
  std::printf("Lab supervisor installed=%d worker=%lu cleanup=%d expected=%d\n",installed,code,removed,expected);
  return installed&&removed&&expected?0:40;
 }

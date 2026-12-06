@@ -21,3 +21,5 @@ Packaging succeeded at cd70b83; development artifact 15839690787 is not an insta
 Mode semantics and desktop command transport candidates added. Global firewall enforcement, trusted provisioning, full data-path and DNS leakage qualification and actual enablement of Connect remain outstanding. This is not yet a functioning production VPN.
 
 Global dual-transport ALE candidate is implemented but not exported or qualified. No global policy installed in CI. Actual per-packet egress, DNS/IPv6, boot/restart, established sockets, protected installer provisioning and safe recovery testing remain blockers. New provision pipe is not yet registered by SCM.
+
+61c37ac: SCM provision-only integration and scoped WFP recovery lab passed all CI. Global ALE variant remains compile-only; no system-wide enforcement or production Connect. Hostname provisioning still requires guarded resolver integration. Final signed installer unavailable.
