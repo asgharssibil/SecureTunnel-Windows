@@ -20,6 +20,8 @@ type Plan struct {
  config string
  original,protocol string
  dns netip.Addr
+ splitMode engine.SplitMode
+ splitPaths string
 }
 func(p Plan)Target()lifecycle.Profile{return p.target}
 func(p Plan)Endpoint()netip.AddrPort{return p.endpoint}
