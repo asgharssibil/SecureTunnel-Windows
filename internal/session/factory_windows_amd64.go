@@ -100,6 +100,10 @@ type prepared struct{
  generation uint64
  dir,file string
 }
+func(p *prepared)AllowsKillMode(mode lifecycle.KillMode)bool{
+ return p.plan.SplitMode()==engine.SplitDisabled||mode==lifecycle.Off
+}
+var _ lifecycle.ModeRestrictedEngine=(*prepared)(nil)
 func(p *prepared)Start(ctx context.Context,target lifecycle.Profile,g uint64)error{
  p.mu.Lock();defer p.mu.Unlock()
  if p.active!=nil||p.dir!=""||target!=p.plan.target||g==0{return errors.New("invalid prepared session")}

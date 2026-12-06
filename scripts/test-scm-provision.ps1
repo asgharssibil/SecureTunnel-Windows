@@ -1,4 +1,5 @@
 # Ephemeral CI only: actual SCM service + unprivileged helper, no network.
+param([switch]$WithSplit)
 $ErrorActionPreference = 'Stop'
 $name = 'SecureTunnelWindows'
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Reserved service already exists' }
@@ -8,6 +9,7 @@ $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $base = Join-Path $env:RUNNER_TEMP ('st-scm-provision-' + [guid]::NewGuid().ToString('N'))
 $root = Join-Path $base 'service'
 $userRoot = Join-Path $base 'user'
+$policyRoot = Join-Path $base 'split'
 New-Item -ItemType Directory -Path $base,$userRoot -ErrorAction Stop | Out-Null
 $created = $false
 function Invoke-Helper([string]$operation,[string]$inputData = '',[string]$id = '') {
@@ -47,14 +49,21 @@ function Stop-Fixture {
 try {
   & $exe --init-provision-root $root
   if ($LASTEXITCODE -ne 0) { throw 'Protected root initialization failed' }
-  $binary = ('"{0}" {1} --provision-only "{2}" 192.0.2.53' -f $exe,$sid,$root)
-  New-Service -Name $name -BinaryPathName $binary -DisplayName 'SecureTunnel CI provision-only service' -StartupType Manual | Out-Null
-  $created = $true
-  Start-Fixture
   $raw = 'trojan://synthetic-ci@192.0.2.10:443?sni=vpn.example.test'
   $r = Invoke-Helper 'import' $raw
   if ($r.error -or $r.added -ne 1) { throw 'Import failed' }
   $id = $r.profiles[0].id
+  $binary = ('"{0}" {1} --provision-only "{2}" 192.0.2.53' -f $exe,$sid,$root)
+  if ($WithSplit) {
+    & $exe --init-provision-root $policyRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Split root initialization failed' }
+    & $exe --init-split-policy $policyRoot $id BypassSelected $helper
+    if ($LASTEXITCODE -ne 0) { throw 'Split policy initialization failed' }
+    $binary += (' --split-policy "{0}"' -f $policyRoot)
+  }
+  New-Service -Name $name -BinaryPathName $binary -DisplayName 'SecureTunnel CI provision-only service' -StartupType Manual | Out-Null
+  $created = $true
+  Start-Fixture
   $r = Invoke-Helper 'provision' '' $id
   if ($r.error) { throw 'SCM-authenticated provision failed' }
   $file = Join-Path $root ($id + '.dpapi')
@@ -72,7 +81,7 @@ try {
   $r = Invoke-Helper 'provision' '' $id
   if ($r.error -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $before) { throw 'Restart persistence failed' }
   Stop-Fixture
-  Write-Output 'Actual SCM provision-only service: PID-verified helper, durable record, idempotency, hostname rejection, restart: PASS'
+  Write-Output "Actual SCM provision-only service (split=$WithSplit): PID-verified helper, durable record, idempotency, hostname rejection, restart: PASS"
 } finally {
   if ($created) {
     Stop-Service -Name $name -ErrorAction SilentlyContinue

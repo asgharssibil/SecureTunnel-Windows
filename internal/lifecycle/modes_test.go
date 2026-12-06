@@ -26,3 +26,20 @@ func TestOffDoesNotReleaseOnStopFailure(t *testing.T){
  if e=m.DisconnectUser();e==nil{t.Fatal("stop failure accepted")}
  for _,v:=range f.events{if v=="release"{t.Fatal("released after failed stop")}}
 }
+
+type restrictedFactory struct{*fake}
+type restrictedEngine struct{*fake}
+func(f restrictedFactory)New(Profile)(Engine,error){return restrictedEngine{f.fake},nil}
+func(restrictedEngine)AllowsKillMode(mode KillMode)bool{return mode==Off}
+func TestRestrictedEngineModeBeforeTransition(t *testing.T){
+ for _,mode:=range []KillMode{Smart,Strict,Off}{
+  f:=&fake{}
+  m,e:=NewWithMode(context.Background(),modeGuard{f},restrictedFactory{f},time.Second,mode);if e!=nil{t.Fatal(e)}
+  f.events=nil
+  before:=m.Status()
+  e=m.Switch(context.Background(),b)
+  if mode==Off{if e!=nil||m.Status().State!=Connected{t.Fatal("off denied",e)};continue}
+  if e==nil||m.Status()!=before{t.Fatal("protected mode accepted split")}
+  if len(f.events)!=1||f.events[0]!="validate"{t.Fatal("guard or engine changed before policy check",f.events)}
+ }
+}

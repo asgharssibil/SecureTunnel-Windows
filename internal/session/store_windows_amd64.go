@@ -12,6 +12,8 @@ import(
  "strings"
  "sync"
  "securetunnel/windows/internal/staging"
+ "securetunnel/windows/internal/engine"
+ "securetunnel/windows/internal/lifecycle"
 )
 // PlanStore is an append-only machine-DPAPI registry. The root must be
 // provisioned and exclusively controlled by the service/installer. Each
@@ -60,13 +62,30 @@ func(s *PlanStore)Close(){
 type planRecord struct{
  Version int `json:"version"`
  Entry RegistryEntry `json:"entry"`
+ SplitMode engine.SplitMode `json:"splitMode,omitempty"`
+ SplitPaths []string `json:"splitPaths,omitempty"`
+}
+func compilePlanRecord(v planRecord)(Plan,error){
+ bad:=errors.New("invalid plan record")
+ e:=v.Entry
+ switch v.Version{
+ case 1:
+  if v.SplitMode!=""||len(v.SplitPaths)!=0{return Plan{},bad}
+  return Compile(e.ID,e.Protocol,e.Original,e.Resolved,e.DNS)
+ case 2:
+  if v.SplitMode!=engine.SplitBypassSelected&&v.SplitMode!=engine.SplitIncludeSelected{return Plan{},bad}
+  // Off is necessary to reconstruct the stored plan, but never changes
+  // the live manager's mode. The manager independently rejects it in
+  // Smart or Strict before starting the engine.
+  return CompileSplitPlan(e.ID,e.Protocol,e.Original,e.Resolved,e.DNS,lifecycle.Off,v.SplitMode,v.SplitPaths)
+ default:return Plan{},bad
+ }
 }
 func decodePlanRecord(b []byte)(Plan,error){
  d:=json.NewDecoder(bytes.NewReader(b));d.DisallowUnknownFields()
  var v planRecord
- if d.Decode(&v)!=nil||d.Decode(new(any))!=io.EOF||v.Version!=1{return Plan{},errors.New("invalid plan record")}
- e:=v.Entry
- return Compile(e.ID,e.Protocol,e.Original,e.Resolved,e.DNS)
+ if d.Decode(&v)!=nil||d.Decode(new(any))!=io.EOF{return Plan{},errors.New("invalid plan record")}
+ return compilePlanRecord(v)
 }
 // Store accepts only compiler-created plans and recompiles before writing;
 // the durable record stores original source data, never privileged raw JSON.
@@ -74,9 +93,14 @@ func(s *PlanStore)Store(ctx context.Context,p Plan)error{
  bad:=errors.New("plan storage rejected")
  if e:=ctx.Err();e!=nil{return e}
  entry:=RegistryEntry{ID:p.target.ID,Protocol:p.protocol,Original:p.original,Resolved:p.endpoint.Addr(),DNS:p.dns}
- check,e:=Compile(entry.ID,entry.Protocol,entry.Original,entry.Resolved,entry.DNS)
+ record:=planRecord{Version:1,Entry:entry}
+ if p.splitMode!=""{
+  record.Version=2;record.SplitMode=p.splitMode
+  if json.Unmarshal([]byte(p.splitPaths),&record.SplitPaths)!=nil{return bad}
+ }
+ check,e:=compilePlanRecord(record)
  if e!=nil||check!=p{return bad}
- b,e:=json.Marshal(planRecord{1,entry});if e!=nil{return bad}
+ b,e:=json.Marshal(record);if e!=nil{return bad}
  defer func(){for i:=range b{b[i]=0}}()
  s.mu.Lock();defer s.mu.Unlock()
  if e=ctx.Err();e!=nil{return e}

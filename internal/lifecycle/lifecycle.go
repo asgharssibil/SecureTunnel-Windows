@@ -40,6 +40,9 @@ type Engine interface {
 // the tunnel permit is installed. A route-ready probe alone is insufficient
 // for a qualified production session.
 type DataPathVerifier interface{VerifyDataPath(context.Context)error}
+// ModeRestrictedEngine declares a policy that cannot safely run under
+// every kill-switch mode. Check before changing any active session.
+type ModeRestrictedEngine interface{AllowsKillMode(KillMode)bool}
 type Factory interface {
  Validate(context.Context, Profile) error
  New(Profile) (Engine,error)
@@ -76,6 +79,7 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  replacement,err:=m.factory.New(p)
  if err!=nil||replacement==nil{return errors.New("engine unavailable")}
  if _,ok:=replacement.(DataPathVerifier);m.requireDataPath&&!ok{return errors.New("authenticated data-path verifier required")}
+ if v,ok:=replacement.(ModeRestrictedEngine);ok&&!v.AllowsKillMode(m.mode){return errors.New("engine policy conflicts with kill-switch mode")}
  if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});err!=nil{
   return m.protectionFailure("GUARD_HOLD_FAILED")
  }

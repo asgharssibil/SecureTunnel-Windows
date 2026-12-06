@@ -10,6 +10,7 @@ import(
  "time"
  "golang.org/x/sys/windows/svc"
  "securetunnel/windows/internal/control"
+ "securetunnel/windows/internal/engine"
  "securetunnel/windows/internal/guard"
  "securetunnel/windows/internal/lifecycle"
  "securetunnel/windows/internal/network"
@@ -20,6 +21,7 @@ const name="SecureTunnelWindows"
 type service struct{
  userSID string
  root string
+ splitRoot string
  dns netip.Addr
  journalRoot,dll,digest,serverName string
  resolver netip.AddrPort
@@ -53,6 +55,11 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
    bootstrap,e=session.NewScopedDNSBootstrap(s.dns,g,network.TLSResolver{Server:s.resolver,ServerName:s.serverName,Source:s.source});if e!=nil{return true,6}
   }
   provision=session.Provision(bootstrap,store.Store)
+  if s.splitRoot!=""{
+   if s.splitRoot==s.root{return true,7}
+   policy,e:=session.LoadProtectedSplitPolicy(s.splitRoot);if e!=nil{return true,7}
+   provision,e=session.ProvisionWithSplitPolicy(bootstrap,store.Store,policy);if e!=nil{return true,7}
+  }
  }
  l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{return true,1}
  defer l.Close()
@@ -99,13 +106,22 @@ func main(){
   root,e:=staging.CreateProtectedRoot(os.Args[2]);if e!=nil{os.Exit(2)}
   root.Close();return
  }
- if len(os.Args)!=2&&len(os.Args)!=5&&len(os.Args)!=12{os.Exit(2)}
+ // Admin-only development policy initializer. No change to active sessions.
+ if len(os.Args)>=6&&os.Args[1]=="--init-split-policy"{
+  if e:=session.CreateProtectedSplitPolicy(os.Args[2],session.SplitPolicy{ProfileID:os.Args[3],Mode:engine.SplitMode(os.Args[4]),Paths:os.Args[5:]});e!=nil{os.Exit(2)}
+  return
+ }
+ if len(os.Args)!=2&&len(os.Args)!=5&&len(os.Args)!=7&&len(os.Args)!=12{os.Exit(2)}
  s:=service{userSID:os.Args[1]}
  if _,e:=control.Descriptor(s.userSID);e!=nil{os.Exit(2)}
  if len(os.Args)>=5{
   if os.Args[2]!="--provision-only"{os.Exit(2)}
   s.root=os.Args[3]
   var e error;s.dns,e=netip.ParseAddr(os.Args[4]);if e!=nil||s.root==""{os.Exit(2)}
+ }
+ if len(os.Args)==7{
+  if os.Args[5]!="--split-policy"||os.Args[6]==""{os.Exit(2)}
+  s.splitRoot=os.Args[6]
  }
  if len(os.Args)==12{
   if os.Args[5]!="--scoped-dot"||os.Args[6]==""{os.Exit(2)}

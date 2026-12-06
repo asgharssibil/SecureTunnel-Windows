@@ -26,6 +26,7 @@ jobs:
           go build -mod=readonly -trimpath -o SecureTunnel.Profiles.exe ./cmd/stprofiles
           if ($LASTEXITCODE -ne 0) { throw 'profile helper build failed' }
           ./scripts/test-scm-provision.ps1
+          ./scripts/test-scm-provision.ps1 -WithSplit
   desktop:
     runs-on: windows-2022
     timeout-minutes: 15
