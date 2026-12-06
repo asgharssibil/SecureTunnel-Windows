@@ -18,6 +18,7 @@ const(SplitDisabled SplitMode="Disabled";SplitBypassSelected SplitMode="BypassSe
 func validWindowsExe(s string)bool{
  if len(s)<8||len(s)>1024||s[1]!=':'||s[2]!='\\'||!((s[0]>='A'&&s[0]<='Z')||(s[0]>='a'&&s[0]<='z'))||!strings.HasSuffix(strings.ToLower(s),".exe"){return false}
  if strings.ContainsAny(s[2:],":/\x00\r\n*?<>|\""){return false}
+ for _,c:=range s {if c<32||c==127{return false}}
  for _,part:=range strings.Split(s[3:],"\\"){
   if part==""||part=="."||part==".."||strings.TrimSpace(part)!=part||strings.HasSuffix(part,"."){return false}
  }
