@@ -6,9 +6,13 @@ import(
  "context"
  "net/netip"
  "os"
+ "path/filepath"
  "time"
  "golang.org/x/sys/windows/svc"
  "securetunnel/windows/internal/control"
+ "securetunnel/windows/internal/guard"
+ "securetunnel/windows/internal/lifecycle"
+ "securetunnel/windows/internal/network"
  "securetunnel/windows/internal/session"
  "securetunnel/windows/internal/staging"
 )
@@ -17,6 +21,9 @@ type service struct{
  userSID string
  root string
  dns netip.Addr
+ journalRoot,dll,digest,serverName string
+ resolver netip.AddrPort
+ source netip.Addr
 }
 func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<- svc.Status)(bool,uint32){
  status<-svc.Status{State:svc.StartPending,WaitHint:5000}
@@ -28,6 +35,23 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
   store,e:=session.OpenProtectedPlanStore(s.root);if e!=nil{return true,4}
   defer store.Close()
   bootstrap,e:=session.NewEndpointBootstrap(s.dns,nil);if e!=nil{return true,4}
+  if s.journalRoot!=""{
+   // Explicit development opt-in, separate protected roots, dedicated
+   // executable-scoped policy. Never authorize a user-provided resolver.
+   if s.journalRoot==s.root{return true,6}
+   lease,e:=staging.OpenProtectedRoot(s.journalRoot);if e!=nil{return true,6};defer lease.Close()
+   dllLease,e:=staging.OpenProtectedRoot(filepath.Dir(s.dll));if e!=nil{return true,6};defer dllLease.Close()
+   scope,e:=os.Executable();if e!=nil{return true,6}
+   journal:=filepath.Join(lease.Path(),"wfp-policy-v2.dpapi")
+   var keys guard.DualKeys
+   if _,e=os.Lstat(journal);os.IsNotExist(e){keys,e=guard.CreateDualJournal(journal,scope)}else if e==nil{keys,e=guard.ReadDualJournal(journal,scope)}
+   if e!=nil{return true,6}
+   g,e:=guard.NewDualScoped(s.dll,s.digest,scope,keys,func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},func(context.Context,lifecycle.Profile)(guard.Identity,error){return guard.Identity{},nil});if e!=nil{return true,6}
+   // Startup recovery and shutdown leave the dedicated service scope
+   // blocked; its persisted journal is needed for explicit removal.
+   if e=g.Hold(ctx,lifecycle.Profile{});e!=nil{return true,6}
+   bootstrap,e=session.NewScopedDNSBootstrap(s.dns,g,network.TLSResolver{Server:s.resolver,ServerName:s.serverName,Source:s.source});if e!=nil{return true,6}
+  }
   provision=session.Provision(bootstrap,store.Store)
  }
  l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{return true,1}
@@ -75,13 +99,19 @@ func main(){
   root,e:=staging.CreateProtectedRoot(os.Args[2]);if e!=nil{os.Exit(2)}
   root.Close();return
  }
- if len(os.Args)!=2&&len(os.Args)!=5{os.Exit(2)}
+ if len(os.Args)!=2&&len(os.Args)!=5&&len(os.Args)!=12{os.Exit(2)}
  s:=service{userSID:os.Args[1]}
  if _,e:=control.Descriptor(s.userSID);e!=nil{os.Exit(2)}
- if len(os.Args)==5{
+ if len(os.Args)>=5{
   if os.Args[2]!="--provision-only"{os.Exit(2)}
   s.root=os.Args[3]
   var e error;s.dns,e=netip.ParseAddr(os.Args[4]);if e!=nil||s.root==""{os.Exit(2)}
+ }
+ if len(os.Args)==12{
+  if os.Args[5]!="--scoped-dot"||os.Args[6]==""{os.Exit(2)}
+  s.journalRoot,s.dll,s.digest,s.serverName=os.Args[6],os.Args[7],os.Args[8],os.Args[10]
+  var e error;s.resolver,e=netip.ParseAddrPort(os.Args[9]);if e!=nil{os.Exit(2)}
+  s.source,e=netip.ParseAddr(os.Args[11]);if e!=nil{os.Exit(2)}
  }
  if e:=svc.Run(name,s);e!=nil{os.Exit(1)}
 }

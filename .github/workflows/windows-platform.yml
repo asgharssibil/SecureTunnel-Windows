@@ -112,3 +112,11 @@ jobs:
           $testArgs = @('-test.v', '-test.count=1', '-test.run=^TestNative(ScopedGuard(Lifecycle|Recovery)|DualGuard)$', '-test.timeout=5m')
           & .\SecureTunnel.Guard.Tests.exe @testArgs
           if ($LASTEXITCODE -ne 0) { throw 'native Go WFP guard failed' }
+
+      - name: Exercise authenticated DNS bootstrap under scoped native WFP
+        shell: pwsh
+        run: |
+          $env:ST_TEST_WFP_DLL = (Resolve-Path .\SecureTunnel.Wfp.dll).Path
+          $env:ST_TEST_WFP_SHA256 = (Get-FileHash $env:ST_TEST_WFP_DLL -Algorithm SHA256).Hash
+          go test -mod=readonly -v -count=1 -timeout=2m -run '^TestNativeScopedDNSBootstrap$' ./internal/session
+          if ($LASTEXITCODE -ne 0) { throw 'Scoped native DNS bootstrap failed' }
