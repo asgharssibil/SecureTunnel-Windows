@@ -5,6 +5,7 @@ package network
 import(
  "context"
  "errors"
+ "fmt"
  "math/bits"
  "net"
  "net/netip"
@@ -61,7 +62,8 @@ func(b InterfaceBinding)Verify(ctx context.Context,target netip.Addr)error{
 // option back; any socket option error aborts rather than falling back.
 func(b InterfaceBinding)Control(ctx context.Context,network,address string,c syscall.RawConn)error{
  target,e:=netip.ParseAddrPort(address)
- if e!=nil||target.Port()==0||c==nil||b.Verify(ctx,target.Addr())!=nil{return errInterfaceBinding}
+ if e!=nil||target.Port()==0||c==nil{return fmt.Errorf("%w: invalid socket target",errInterfaceBinding)}
+ if b.Verify(ctx,target.Addr())!=nil{return fmt.Errorf("%w: pre-connect verification",errInterfaceBinding)}
  level,value:=0,int(bits.ReverseBytes32(b.index))
  if target.Addr().Is4(){if network!="tcp4"{return errInterfaceBinding}}else{
   if network!="tcp6"{return errInterfaceBinding}
@@ -71,10 +73,13 @@ func(b InterfaceBinding)Control(ctx context.Context,network,address string,c sys
  var op error
  e=c.Control(func(fd uintptr){
   h:=windows.Handle(fd)
-  if e:=windows.SetsockoptInt(h,level,unicastIF,value);e!=nil{op=errInterfaceBinding;return}
+  if e:=windows.SetsockoptInt(h,level,unicastIF,value);e!=nil{op=fmt.Errorf("%w: setsockopt",errInterfaceBinding);return}
   got,e:=windows.GetsockoptInt(h,level,unicastIF)
-  if e!=nil||uint32(got)!=uint32(value){op=errInterfaceBinding}
+  if e!=nil{op=fmt.Errorf("%w: getsockopt",errInterfaceBinding);return}
+  if uint32(got)!=uint32(value){op=fmt.Errorf("%w: readback mismatch",errInterfaceBinding)}
  })
- if e!=nil||op!=nil{return errInterfaceBinding}
- return b.Verify(ctx,target.Addr())
+ if e!=nil{return fmt.Errorf("%w: raw socket control",errInterfaceBinding)}
+ if op!=nil{return op}
+ if b.Verify(ctx,target.Addr())!=nil{return fmt.Errorf("%w: post-control verification",errInterfaceBinding)}
+ return nil
 }

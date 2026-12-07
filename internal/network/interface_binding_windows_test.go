@@ -1,7 +1,7 @@
 //go:build windows
 
 package network
-import("context";"crypto/x509";"net";"net/http";"net/http/httptest";"net/netip";"strings";"testing";"time")
+import("context";"math/bits";"syscall";"golang.org/x/sys/windows";"crypto/x509";"net";"net/http";"net/http/httptest";"net/netip";"strings";"testing";"time")
 func TestWindowsBoundHTTPSProbe(t *testing.T){
  for _,family:=range []string{"tcp4","tcp6"}{t.Run(family,func(t *testing.T){
   addr:="127.0.0.1:0";source:=netip.MustParseAddr("127.0.0.1")
@@ -13,8 +13,16 @@ func TestWindowsBoundHTTPSProbe(t *testing.T){
   target,e:=netip.ParseAddrPort(l.Addr().String());if e!=nil{t.Fatal(e)}
   index,e:=BestInterface(target.Addr());if e!=nil{t.Fatal(e)}
   binding,e:=NewInterfaceBinding(index,source);if e!=nil{t.Fatal(e)}
+  // Measure the native readback on a separate, unconnected synthetic socket.
+  af,level,value:=windows.AF_INET,0,int(bits.ReverseBytes32(index))
+  if family=="tcp6"{af,level,value=windows.AF_INET6,41,int(index)}
+  h,e:=windows.Socket(af,windows.SOCK_STREAM,windows.IPPROTO_TCP);if e!=nil{t.Fatal("diagnostic socket",e)}
+  defer windows.Closesocket(h)
+  if e=windows.SetsockoptInt(h,level,31,value);e!=nil{t.Fatal("diagnostic setsockopt",e)}
+  got,e:=windows.GetsockoptInt(h,level,31);if e!=nil{t.Fatal("diagnostic getsockopt",e)}
+  t.Logf("synthetic socket readback: matches input=%v matches host index=%v",uint32(got)==uint32(value),uint32(got)==index)
   roots:=x509.NewCertPool();roots.AddCert(srv.Certificate())
-  p:=HTTPSProbe{Server:target,ServerName:"example.com",Source:source,Roots:roots,VerifyRoute:binding.Verify,SocketControl:binding.Control}
+  p:=HTTPSProbe{Server:target,ServerName:"example.com",Source:source,Roots:roots,VerifyRoute:binding.Verify,SocketControl:func(c context.Context,n,a string,r syscall.RawConn)error{e:=binding.Control(c,n,a,r);if e!=nil{t.Log("binding stage:",e)}else{t.Log("binding control passed")};return e}}
   ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
   if e=p.Verify(ctx);e!=nil{t.Fatal("bound authenticated HTTPS failed",e)}
   stale:=binding;stale.luid^=1
