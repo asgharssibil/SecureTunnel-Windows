@@ -62,8 +62,9 @@ func TestParseConfigRejects(t *testing.T) {
 			c.AmneziaDLL = `C:\Program Files\SecureTunnel\engines\tunnel.dll`
 			c.AmneziaDLLSHA = digestA
 		},
-		"bad tunnel dns": func(c *Config) { c.TunnelDNS = "dns.example.test" },
+		"bad tunnel dns":   func(c *Config) { c.TunnelDNS = "dns.example.test" },
 		"negative monitor": func(c *Config) { c.MonitorSeconds = -1 },
+		"monitor too slow": func(c *Config) { c.MonitorSeconds = 120 },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

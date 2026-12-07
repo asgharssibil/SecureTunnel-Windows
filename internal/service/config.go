@@ -39,14 +39,14 @@ type Config struct {
 	// Pinned engine binaries and their expected SHA-256 digests. An engine
 	// that is not provisioned stays unavailable; the service never falls
 	// back to a different executable.
-	SingBox         string `json:"singBox,omitempty"`
-	SingBoxSHA      string `json:"singBoxSha256,omitempty"`
-	WireGuard       string `json:"wireGuard,omitempty"`
-	WireGuardSHA    string `json:"wireGuardSha256,omitempty"`
-	AmneziaHost     string `json:"amneziaHost,omitempty"`
-	AmneziaHostSHA  string `json:"amneziaHostSha256,omitempty"`
-	AmneziaDLL      string `json:"amneziaDll,omitempty"`
-	AmneziaDLLSHA   string `json:"amneziaDllSha256,omitempty"`
+	SingBox        string `json:"singBox,omitempty"`
+	SingBoxSHA     string `json:"singBoxSha256,omitempty"`
+	WireGuard      string `json:"wireGuard,omitempty"`
+	WireGuardSHA   string `json:"wireGuardSha256,omitempty"`
+	AmneziaHost    string `json:"amneziaHost,omitempty"`
+	AmneziaHostSHA string `json:"amneziaHostSha256,omitempty"`
+	AmneziaDLL     string `json:"amneziaDll,omitempty"`
+	AmneziaDLLSHA  string `json:"amneziaDllSha256,omitempty"`
 
 	// Tunnel DNS handed to the proxy compiler. It is never taken from a link.
 	TunnelDNS string `json:"tunnelDns"`
@@ -111,7 +111,10 @@ func (c Config) validate() error {
 	if (c.AmneziaHost == "") != (c.AmneziaDLL == "") {
 		return bad
 	}
-	if c.MonitorSeconds < 0 || c.MonitorSeconds > 300 {
+	// RunSessionHost rejects an interval outside 250 ms .. 1 minute, so a
+	// configuration that exceeded it would make the service fail to start
+	// instead of merely polling more slowly.
+	if c.MonitorSeconds < 0 || c.MonitorSeconds > 60 {
 		return bad
 	}
 	if c.TransitionSeconds < 0 || c.TransitionSeconds > 300 {

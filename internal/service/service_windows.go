@@ -297,7 +297,9 @@ func (s *Service) Run(ctx context.Context) error {
 		return e
 	}
 	provDone := make(chan error, 1)
-	go func() { provDone <- control.ServeProvisionWithStatus(ctx, provisionListener, s.cfg.UserSID, provision, s.StatusResponse) }()
+	go func() {
+		provDone <- control.ServeProvisionWithStatus(ctx, provisionListener, s.cfg.UserSID, provision, s.StatusResponse)
+	}()
 	interval := time.Duration(s.cfg.MonitorSeconds) * time.Second
 	e = control.RunSessionHost(ctx, commands, s.cfg.UserSID, s.backend, s.Lookup, interval, 30*time.Second)
 	select {
