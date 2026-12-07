@@ -38,3 +38,18 @@ func TestWindowsBoundHTTPSProbe(t *testing.T){
   t.Log("Windows socket interface option and authenticated transfer verified",family)
  })}
 }
+
+func TestInterfaceBindingRejectsNonUnicastTargets(t *testing.T) {
+ ctx := context.Background()
+ for _, source := range []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.IPv6Loopback()} {
+  index, err := BestInterface(source)
+  if err != nil { t.Fatal(err) }
+  binding, err := NewInterfaceBinding(index, source)
+  if err != nil { t.Fatal(err) }
+  for _, raw := range []string{"0.0.0.0", "::", "224.0.0.1", "ff02::1", "::ffff:127.0.0.1", "::1%1"} {
+   if err := binding.Verify(ctx, netip.MustParseAddr(raw)); err == nil {
+    t.Errorf("invalid target accepted: %s", raw)
+   }
+  }
+ }
+}

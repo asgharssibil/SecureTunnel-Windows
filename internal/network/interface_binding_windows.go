@@ -51,7 +51,7 @@ func NewInterfaceBinding(index uint32,source netip.Addr)(InterfaceBinding,error)
  return InterfaceBinding{index:index,luid:luid,guid:guid,source:source},nil
 }
 func(b InterfaceBinding)Verify(ctx context.Context,target netip.Addr)error{
- if ctx.Err()!=nil||b.index==0||!target.IsValid()||target.Is4()!=b.source.Is4(){return errInterfaceBinding}
+ if ctx.Err()!=nil||b.index==0||!target.IsValid()||target.IsUnspecified()||target.IsMulticast()||target.Is4In6()||target.Zone()!=""||target.Is4()!=b.source.Is4(){return errInterfaceBinding}
  index,e:=BestInterface(target);if e!=nil||index!=b.index{return errInterfaceBinding}
  luid,guid,e:=bindingIdentity(index)
  if e!=nil||luid!=b.luid||guid!=b.guid||!sourceOnInterface(index,b.source){return errInterfaceBinding}
