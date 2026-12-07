@@ -11,6 +11,7 @@ import(
  "net"
  "net/netip"
  "strings"
+ "syscall"
  "time"
 )
 
@@ -24,6 +25,8 @@ type TLSResolver struct{
  Source netip.Addr
  Roots *x509.CertPool
  Authorize func(context.Context,netip.AddrPort)error
+ // Trusted platform socket binding, never set by imported profiles.
+ SocketControl func(context.Context,string,string,syscall.RawConn)error
 }
 var errDNS=errors.New("authenticated DNS resolution failed")
 func dnsHost(s string)bool{
@@ -95,7 +98,7 @@ func(r TLSResolver)query(ctx context.Context,host string,typ uint16)([]netip.Add
  if r.Authorize==nil||!dnsAddress(r.Server.Addr())||r.Server.Port()==0||!dnsAddress(r.Source)||r.Source.Is4()!=r.Server.Addr().Is4()||!dnsHost(r.ServerName){return nil,errDNS}
  q,e:=dnsQuery(host,typ);if e!=nil{return nil,errDNS}
  if e=r.Authorize(ctx,r.Server);e!=nil{return nil,errDNS}
- d:=tls.Dialer{NetDialer:&net.Dialer{Timeout:4*time.Second,LocalAddr:&net.TCPAddr{IP:r.Source.AsSlice()}},Config:&tls.Config{ServerName:r.ServerName,RootCAs:r.Roots,MinVersion:tls.VersionTLS12}}
+ d:=tls.Dialer{NetDialer:&net.Dialer{Timeout:4*time.Second,LocalAddr:&net.TCPAddr{IP:r.Source.AsSlice()},ControlContext:r.SocketControl},Config:&tls.Config{ServerName:r.ServerName,RootCAs:r.Roots,MinVersion:tls.VersionTLS12}}
  c,e:=d.DialContext(ctx,"tcp",r.Server.String());if e!=nil{return nil,errDNS};defer c.Close()
  stop:=context.AfterFunc(ctx,func(){_ = c.Close()});defer stop()
  deadline,_:=ctx.Deadline();if c.SetDeadline(deadline)!=nil{return nil,errDNS}

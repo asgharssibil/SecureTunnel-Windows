@@ -14,6 +14,7 @@ import(
  "net/netip"
  "net/url"
  "strings"
+ "syscall"
  "time"
 )
 
@@ -29,6 +30,7 @@ type HTTPSProbe struct{
  Source netip.Addr
  Roots *x509.CertPool
  VerifyRoute func(context.Context,netip.Addr)error
+ SocketControl func(context.Context,string,string,syscall.RawConn)error
 }
 func(p HTTPSProbe)Verify(ctx context.Context)error{
  bad:=errors.New("authenticated tunnel transfer unverified")
@@ -39,7 +41,7 @@ func(p HTTPSProbe)Verify(ctx context.Context)error{
  if e:=p.VerifyRoute(ctx,ip);e!=nil{return bad}
  nonce:=make([]byte,16);if _,e:=rand.Read(nonce);e!=nil{return bad}
  challenge:=hex.EncodeToString(nonce)
- dialer:=net.Dialer{Timeout:4*time.Second,LocalAddr:&net.TCPAddr{IP:p.Source.AsSlice()}}
+ dialer:=net.Dialer{Timeout:4*time.Second,LocalAddr:&net.TCPAddr{IP:p.Source.AsSlice()},ControlContext:p.SocketControl}
  target:=p.Server.String()
  port:=strings.TrimPrefix(target[strings.LastIndex(target,":"):],":")
  authority:=net.JoinHostPort(p.ServerName,port)
