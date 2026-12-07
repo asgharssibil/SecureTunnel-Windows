@@ -28,13 +28,18 @@ type labConfig struct{
  HealthName string
 }
 func validLabConfig(c labConfig)bool{
- if c.Version!=1||!c.TunnelDNS.IsValid()||c.TunnelDNS.IsUnspecified()||c.TunnelDNS.IsMulticast()||c.TunnelDNS.IsLoopback()||c.TunnelDNS.Is4In6()||c.TunnelDNS.Zone()!=""||!c.HealthServer.IsValid()||c.HealthServer.Port()==0||c.HealthName==""||len(c.HealthName)>253||strings.ContainsAny(c.HealthName," /\\:\r\n\x00"){return false}
+ if c.Version!=1||!c.TunnelDNS.IsValid()||c.TunnelDNS.IsUnspecified()||c.TunnelDNS.IsMulticast()||c.TunnelDNS.IsLoopback()||c.TunnelDNS.Is4In6()||c.TunnelDNS.Zone()!=""||!validLabHealthServer(c.HealthServer)||c.HealthName==""||len(c.HealthName)>253||strings.ContainsAny(c.HealthName," /\\:\r\n\x00"){return false}
  roots:=[]string{c.PlanRoot,c.SessionRoot,c.JournalRoot}
  for i,v:=range roots{
   if !filepath.IsAbs(v)||filepath.Clean(v)!=v{return false}
   for j:=0;j<i;j++{if overlap(v,roots[j]){return false}}
  }
  return filepath.IsAbs(c.WFPDLL)&&filepath.Clean(c.WFPDLL)==c.WFPDLL
+}
+// Reject destinations that cannot represent a remote, unicast health peer.
+func validLabHealthServer(server netip.AddrPort) bool {
+ a := server.Addr()
+ return server.IsValid() && server.Port()!=0 && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLoopback() && !a.Is4In6() && a.Zone()==""
 }
 func overlap(a,b string)bool{
  a,b=strings.ToLower(a),strings.ToLower(b)

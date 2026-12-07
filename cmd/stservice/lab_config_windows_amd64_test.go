@@ -19,3 +19,12 @@ func TestLabConfigStrictValidation(t *testing.T){
   if _,e=decodeLabConfig(raw);e==nil{t.Fatal("invalid configuration accepted")}
  }
 }
+
+func TestLabHealthServerRejectsNonRemoteDestinations(t *testing.T) {
+ for _, raw := range []string{"0.0.0.0:443","127.0.0.1:443","224.0.0.1:443","[::]:443","[::1]:443","[ff02::1]:443","[::ffff:192.0.2.1]:443","[fe80::1%12]:443","192.0.2.1:0"} {
+  if validLabHealthServer(netip.MustParseAddrPort(raw)) { t.Errorf("accepted %s",raw) }
+ }
+ for _, raw := range []string{"192.0.2.40:443","[2001:db8::40]:443"} {
+  if !validLabHealthServer(netip.MustParseAddrPort(raw)) { t.Errorf("rejected %s",raw) }
+ }
+}
