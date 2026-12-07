@@ -13,8 +13,7 @@ func NewTunnelDataProbe(template network.HTTPSProbe,source func(Plan)(netip.Addr
  return func(p Plan)engine.Probe{
   return func(ctx context.Context,generation uint64)error{
    if generation==0{return bad}
-   name:=""
-   switch p.Target().Engine{case "AmneziaWG":name="SecureTunnelAWG";case "WireGuard":name="SecureTunnelWG";case "sing-box":name="SecureTunnelProxy";default:return bad}
+   name:=reservedAdapter(p);if name==""{return bad}
    n,e:=net.InterfaceByName(name);if e!=nil||n.Flags&net.FlagUp==0{return bad}
    ip,e:=source(p);if e!=nil{return bad}
    binding,e:=network.NewInterfaceBinding(uint32(n.Index),ip);if e!=nil{return bad}
