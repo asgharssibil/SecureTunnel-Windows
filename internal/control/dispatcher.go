@@ -43,13 +43,27 @@ func validID(s string)bool{
  for _,c:=range s{if !((c>='0'&&c<='9')||(c>='a'&&c<='f')){return false}}
  _,e:=hex.DecodeString(s);return e==nil
 }
-func(d *Dispatcher) statusLocked()Response{
- s:=d.backend.Status()
- // Protection is not inferred from a lifecycle state. A scoped or simulated
- // backend cannot establish system-wide protection.
- v:=Response{Version:Version,State:string(s.State),Protection:"Unverified",CanConnect:false,Busy:d.busy,Generation:s.Generation,ErrorCode:d.lastError}
- if d.closed{v.ErrorCode="SERVICE_STOPPING"}
- return v
+// Qualifier is implemented only by a backend that composes real engines,
+// real routes and a real guard. It reports what this build actually enforces;
+// a backend that omits it is treated as unqualified and cannot enable Connect.
+type Qualifier interface {
+	Qualification() (canConnect bool, protection string)
+}
+
+func (d *Dispatcher) statusLocked() Response {
+	s := d.backend.Status()
+	// Protection is never inferred from a lifecycle state. Only a backend
+	// that explicitly qualifies itself can report Connect as available.
+	can, protection := false, "Unverified"
+	if q, ok := d.backend.(Qualifier); ok {
+		can, protection = q.Qualification()
+	}
+	v := Response{Version: Version, State: string(s.State), Protection: protection, CanConnect: can, Busy: d.busy, Generation: s.Generation, ErrorCode: d.lastError}
+	if d.closed {
+		v.ErrorCode = "SERVICE_STOPPING"
+		v.CanConnect = false
+	}
+	return v
 }
 func(d *Dispatcher) Dispatch(req Request)Response{
  d.mu.Lock();defer d.mu.Unlock()

@@ -1,5 +1,21 @@
 # Known issues
 
+## 0.2.0 — current state
+
+* The service now has a production composition root and the desktop can
+  connect and disconnect through it. This path has been compiled and its
+  configuration parser is tested, but it has **not** been executed against a
+  live SCM installation in this environment (no administrator session), so
+  install, connect and uninstall still need one elevated end-to-end run.
+* No system-wide kill switch. The WFP guard remains executable-scoped, so it
+  covers the service process only. `Protection: Scoped` is reported and the
+  desktop says "Kill switch: not enabled in this build".
+* AmneziaWG: the service supports it, no DLL is bundled, profiles are rejected
+  at connect time.
+* The installer is unsigned; SmartScreen warns. There is no updater.
+* `internal/session` and `internal/staging` protected-root tests need an
+  administrator prompt.
+
 Development only. AWG S4 regression, native three-engine scoped route switching, scoped WFP IPv4/IPv6 payload enforcement, exact WFP readback and process-exit recovery all passed (8511946). New live committed-policy verification and recovery from missing rules await CI. Scope remains limited to the test executable. No system-wide kill switch, boot-time or reboot qualification yet. Main service still refuses production VPN connections. Need protected installer-owned directories, global and packet-layer rules, actual end-to-end remote data-path validation, DNS leakage tests, split tunneling, GUI control, QR/browser, signed installer/update. No stable release authorized.
 
 Scoped live policy loss and journal recovery now passed (47307310559). New asynchronous command dispatcher is not enabled in the production service. Requires trusted profile provisioning, global guard qualification and actual integration. Sing-box transient traffic failure still under diagnostic retest.

@@ -24,6 +24,14 @@ public partial class MainWindow : Window
         DisconnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&serviceState=="Connected";
         ConnectButton.Content=serviceState=="Connected"?"Switch":"Connect";
     }
+    // The desktop never upgrades the service's own statement about what it
+    // enforces. "Scoped" means the network guard only covers the service
+    // process, so the UI must not present it as a system-wide kill switch.
+    private static string DescribeProtection(string protection)=>protection switch{
+        "Scoped"=>"Kill switch: not enabled in this build",
+        "Not implemented"=>"Kill switch: not implemented",
+        "Unverified"=>"Kill switch: unverified",
+        _=>"Kill switch: unknown"};
     private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e)=>UpdateControls();
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async void ConnectClick(object sender,RoutedEventArgs e){
@@ -54,14 +62,12 @@ public partial class MainWindow : Window
             canConnect=reply.CanConnect;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
-            // The development/scoped host may report a route connection but
-            // it must never be shown as a protected user VPN.
-            ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
-            ProtectionState.Text="Protection: "+reply.Protection;
-            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":"Connection requires a qualified service.";
+            ConnectionState.Text=reply.State;
+            ProtectionState.Text=DescribeProtection(reply.Protection);
+            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":"Connection requires an installed service.";
         }catch{
             canConnect=false;serviceBusy=false;serviceState="Unknown";
-            ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
+            ConnectionState.Text="Service status unknown";ProtectionState.Text=DescribeProtection("Unknown");CommandState.Text="Service unavailable.";
         }finally{busy=false;UpdateControls();}
     }
     private async Task ProfilesAsync(string operation,string? input=null,string? id=null)
@@ -76,6 +82,7 @@ public partial class MainWindow : Window
             ProfilesList.ItemsSource=items;
             ConnectionProfile.ItemsSource=items;
             ConnectionProfile.SelectedItem=items.FirstOrDefault(p=>p.Id==selected)??items.FirstOrDefault();
+            if(ProfilePlaceholder!=null)ProfilePlaceholder.Visibility=items.Length==0?Visibility.Visible:Visibility.Collapsed;
             UpdateControls();
             ProfilesStatus.Text=operation is "import" or "fetch"?$"Added {reply.Added}; unsupported entries skipped: {reply.Skipped}.":$"Saved profiles: {ProfilesList.Items.Count}.";
         }catch{ProfilesStatus.Text="Profile operation failed or helper unavailable.";}

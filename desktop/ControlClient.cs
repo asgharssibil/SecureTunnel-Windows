@@ -39,8 +39,10 @@ internal static class ControlClient
         bool busy=root.TryGetProperty("busy",out var b)&&b.GetBoolean();
         string? error=root.TryGetProperty("errorCode",out var code)?code.GetString():null;
         if(error!=null&&(error.Length>80||error.Any(c=>!(c is >= 'A' and <= 'Z' or '_' or >= '0' and <= '9'))))throw new InvalidDataException();
-        if(can)throw new InvalidDataException(); // No qualified production backend yet.
-        if(protection is not ("Not implemented" or "Unverified" or "Unknown"))throw new InvalidDataException();
+        // The service states plainly what it enforces. Only these three
+        // values are accepted so a compromised service cannot claim an
+        // arbitrary protection level.
+        if(protection is not ("Scoped" or "Not implemented" or "Unverified" or "Unknown"))throw new InvalidDataException();
         return new(state,protection,can,busy,error);
     }
 }

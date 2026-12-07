@@ -14,6 +14,7 @@ import(
  "securetunnel/windows/internal/guard"
  "securetunnel/windows/internal/lifecycle"
  "securetunnel/windows/internal/network"
+ svcapp "securetunnel/windows/internal/service"
  "securetunnel/windows/internal/session"
  "securetunnel/windows/internal/staging"
 )
@@ -99,7 +100,79 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
   }
  }}
 }
+// production is the installed service mode. Every path and engine digest
+// comes from an installer-written configuration file, never from argv of an
+// unprivileged caller and never from IPC.
+type production struct{ config string }
+func (p production) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+ status <- svc.Status{State: svc.StartPending, WaitHint: 30000}
+ info, e := os.Stat(p.config)
+ if e != nil || info.IsDir() || info.Size() <= 0 || info.Size() > 64*1024 {
+  return true, 8
+ }
+ raw, e := os.ReadFile(p.config)
+ if e != nil {
+  return true, 8
+ }
+ cfg, e := svcapp.ParseConfig(raw)
+ for i := range raw {
+  raw[i] = 0
+ }
+ if e != nil {
+  return true, 8
+ }
+ host, e := svcapp.New(cfg)
+ if e != nil {
+  return true, 9
+ }
+ defer host.Close()
+ ctx, cancel := context.WithCancel(context.Background())
+ defer cancel()
+ done := make(chan error, 1)
+ go func() { done <- host.Run(ctx) }()
+ running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+ status <- running
+ for {
+  select {
+  case e := <-done:
+   // An unexpected transport failure stops the service with a distinct code.
+   if e != nil {
+    return true, 10
+   }
+   return false, 0
+  case r, ok := <-requests:
+   if !ok {
+    cancel()
+    return false, 0
+   }
+   switch r.Cmd {
+   case svc.Interrogate:
+    status <- running
+   case svc.Stop, svc.Shutdown:
+    status <- svc.Status{State: svc.StopPending, WaitHint: 30000}
+    cancel()
+    select {
+    case e := <-done:
+     if e != nil {
+      return true, 10
+     }
+     return false, 0
+    case <-time.After(28 * time.Second):
+     return true, 3
+    }
+   }
+  }
+ }
+}
 func main(){
+ // Installed service mode: the configuration path is written by the installer
+ // into a SYSTEM/Administrators protected directory.
+ if len(os.Args) == 3 && os.Args[1] == "--serve" {
+  if e := svc.Run(name, production{config: os.Args[2]}); e != nil {
+   os.Exit(1)
+  }
+  return
+ }
  // The root initializer is create-only and requires administrator access.
  // Never invoke it from the GUI or use paths received through IPC.
  if len(os.Args)==3&&os.Args[1]=="--init-provision-root"{

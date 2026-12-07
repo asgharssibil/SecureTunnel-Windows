@@ -43,6 +43,9 @@ func provisionCandidate(ctx context.Context,pipe string,p ProvisionRequest,verif
  if WriteProvision(c,p)!=nil{return bad}
  d:=json.NewDecoder(io.LimitReader(c,MaxFrame));d.DisallowUnknownFields()
  var reply Response
- if d.Decode(&reply)!=nil||reply.Version!=Version||reply.ErrorCode!=""||reply.Busy||reply.CanConnect||reply.State!="Disconnected"||reply.Protection!="Unverified"{return bad}
+ // The acknowledgement carries the live service state, which may be
+ // Connected when a second profile is provisioned during a session.
+ // Only the absence of an error is a provisioning success.
+ if d.Decode(&reply)!=nil||reply.Version!=Version||reply.ErrorCode!=""||reply.Busy{return bad}
  return nil
 }

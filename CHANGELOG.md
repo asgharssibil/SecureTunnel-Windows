@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 — production service path and installer
+- New `internal/service` composition root: protected plan registry, endpoint
+  bootstrap, native engine factory, WFP guard, lifecycle manager, dispatcher
+  and authenticated command host, assembled from an installer-written
+  configuration file.
+- `SecureTunnel.Service.exe --serve <config>` runs that composition root under
+  the SCM. Engine paths and SHA-256 digests are installer-provisioned and
+  re-validated on every start; nothing is accepted from IPC or argv.
+- Route probe: the service confirms the tunnel adapter exists and that the
+  default route uses it before reporting `Connected`.
+- `control.ServeProvisionWithStatus` reports the live service state in the
+  provisioning acknowledgement instead of a fixed development placeholder.
+- `control.Qualifier` lets a composed backend declare Connect availability;
+  a backend that omits it stays unqualified.
+- Desktop: Connect and Disconnect are enabled for a qualified service, the
+  protection chip states what the build actually enforces, and the window was
+  restyled with explicit dark-theme control templates.
+- `installer/setup`: single-file `SecureTunnelSetup.exe` that installs the
+  service, engines, protected directories, Start menu shortcut and uninstall
+  path. Bundles sing-box 1.14.8 and the signed WireGuard for Windows 1.1.1
+  client, verified with WinVerifyTrust before the service is pointed at it.
+- `BUILD.md` documents the exact local build.
+
 ## Unreleased
 - Windows x64 AmneziaWG embedded service ABI loader.
 - sing-box stdin configuration validation and supervised subprocess adapter.

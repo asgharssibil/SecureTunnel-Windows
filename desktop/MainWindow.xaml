@@ -1,65 +1,290 @@
-<Window x:Class="SecureTunnel.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="SecureTunnel for Windows — Development" Width="940" Height="650" MinWidth="650" MinHeight="480" Background="#101820" Foreground="#E4EDF4">
+﻿<Window x:Class="SecureTunnel.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SecureTunnel for Windows" Width="960" Height="680"
+        MinWidth="720" MinHeight="560"
+        Background="#0E141B" Foreground="#E6EEF6"
+        FontFamily="Segoe UI" UseLayoutRounding="True">
   <Window.Resources>
-    <Style TargetType="Button"><Setter Property="Padding" Value="14,8"/><Setter Property="Margin" Value="0,0,8,8"/></Style>
-  </Window.Resources>
-  <Grid Margin="26">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <StackPanel>
-      <TextBlock Text="SECURETUNNEL" FontSize="26" FontWeight="SemiBold"/>
-      <TextBlock Text="Windows development build — not for privacy protection" Foreground="#F2BB72" Margin="0,4,0,0"/>
-    </StackPanel>
-    <TabControl Grid.Row="1" Margin="0,20,0,15" Background="#1A2632">
-      <TabItem Header="Connection">
-        <Border Background="#1A2632" Padding="24">
-          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" TextBlock.Foreground="#E4EDF4">
-            <Border Width="116" Height="116" CornerRadius="58" BorderBrush="#64788A" BorderThickness="3" Margin="0,0,0,16">
-              <TextBlock Text="VPN" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <SolidColorBrush x:Key="Surface" Color="#16212C"/>
+    <SolidColorBrush x:Key="SurfaceAlt" Color="#1C2A38"/>
+    <SolidColorBrush x:Key="Line" Color="#253546"/>
+    <SolidColorBrush x:Key="Muted" Color="#93A9BC"/>
+    <SolidColorBrush x:Key="Accent" Color="#3D8FBF"/>
+    <SolidColorBrush x:Key="Text" Color="#E6EEF6"/>
+
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+    </Style>
+    <Style x:Key="Section" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+    </Style>
+    <Style x:Key="Caption" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="FontSize" Value="12"/>
+    </Style>
+
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Background" Value="{StaticResource SurfaceAlt}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="Padding" Value="18,9"/>
+      <Setter Property="Margin" Value="0,0,10,0"/>
+      <Setter Property="MinWidth" Value="118"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="B" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                    CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
-            <TextBlock x:Name="ConnectionState" Text="Service status unknown" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
-            <TextBlock x:Name="ProtectionState" Text="Protection: unknown" Foreground="#B4C5D3" Margin="0,8,0,20" TextAlignment="Center"/>
-            <TextBlock Text="Selected profile" Margin="0,0,0,6"/>
-            <ComboBox x:Name="ConnectionProfile" DisplayMemberPath="Label" MinWidth="300" SelectionChanged="ConnectionProfileChanged" Margin="0,0,0,12"/>
-            <WrapPanel HorizontalAlignment="Center">
-              <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False" Click="ConnectClick"/>
-              <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False" Click="DisconnectClick"/>
-            </WrapPanel>
-            <TextBlock x:Name="CommandState" Text="Connection requires a qualified service." TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,10"/>
-            <Button Content="Refresh service status" Click="RefreshClick"/>
-          </StackPanel>
-        </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#243647"/>
+                <Setter TargetName="B" Property="BorderBrush" Value="#33506A"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#16212C"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.45"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="{StaticResource Accent}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+      <Setter Property="Foreground" Value="#08121A"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+
+    <Style TargetType="TabItem">
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="B" Padding="16,9" Margin="0,0,6,0" CornerRadius="8"
+                    Background="Transparent">
+              <ContentPresenter ContentSource="Header" HorizontalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="B" Property="Background" Value="{StaticResource SurfaceAlt}"/>
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ListBox">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Padding" Value="12,9"/>
+      <Setter Property="Margin" Value="0,1"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="B" CornerRadius="7" Background="Transparent" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#1F2F3E"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="B" Property="Background" Value="#274A61"/>
+                <Setter Property="Foreground" Value="#FFFFFF"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="{StaticResource SurfaceAlt}"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="CaretBrush" Value="{StaticResource Text}"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="PasswordBox">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="8">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                            VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="TabControl">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabControl">
+            <Grid>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+              <TabPanel IsItemsHost="True" Margin="0,0,0,14"/>
+              <ContentPresenter Grid.Row="1" ContentSource="SelectedContent"/>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="30,26,30,22">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <Grid>
+      <StackPanel>
+        <TextBlock Text="SecureTunnel" FontSize="28" FontWeight="SemiBold"/>
+        <TextBlock Text="Windows VPN client" Style="{StaticResource Caption}" Margin="0,5,0,0" FontSize="13"/>
+      </StackPanel>
+      <Border HorizontalAlignment="Right" VerticalAlignment="Top" Background="{StaticResource SurfaceAlt}"
+              BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="16" Padding="14,7">
+        <TextBlock x:Name="ProtectionState" Text="Kill switch: unknown"
+                   Foreground="{StaticResource Muted}" FontSize="12"/>
+      </Border>
+    </Grid>
+
+    <TabControl x:Name="Tabs" Grid.Row="1" Margin="0,22,0,16">
+      <TabItem Header="Connection">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+
+          <Border Background="{StaticResource Surface}" CornerRadius="12" Padding="24">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+              <Grid Width="88" Height="88" Margin="0,0,0,16">
+                <Ellipse Stroke="{StaticResource Accent}" StrokeThickness="3"/>
+                <TextBlock Text="VPN" FontSize="21" FontWeight="Bold"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Grid>
+              <TextBlock x:Name="ConnectionState" Text="Service status unknown"
+                         FontSize="24" FontWeight="SemiBold" TextAlignment="Center"/>
+              <TextBlock x:Name="CommandState" Text="Checking the SecureTunnel service…"
+                         Foreground="{StaticResource Muted}" TextAlignment="Center"
+                         Margin="0,8,0,18" MaxWidth="540"/>
+
+              <TextBlock Text="Profile" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
+              <Border Background="{StaticResource SurfaceAlt}" BorderBrush="{StaticResource Line}"
+                      BorderThickness="1" CornerRadius="8" Width="360" MinHeight="44">
+                <Grid>
+                  <TextBlock x:Name="ProfilePlaceholder" Text="No profiles yet — import one from the Profiles tab."
+                             Foreground="{StaticResource Muted}" FontSize="12"
+                             HorizontalAlignment="Center" VerticalAlignment="Center" Margin="10"/>
+                  <ListBox x:Name="ConnectionProfile" MaxHeight="132" Padding="4"
+                           SelectionChanged="ConnectionProfileChanged"/>
+                </Grid>
+              </Border>
+
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
+                <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False"
+                        Style="{StaticResource PrimaryButton}" MinWidth="160" Click="ConnectClick"/>
+                <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False"
+                        MinWidth="160" Click="DisconnectClick"/>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <Button Grid.Row="1" Content="Refresh service status" HorizontalAlignment="Center"
+                  Margin="0,16,0,0" Click="RefreshClick"/>
+        </Grid>
       </TabItem>
+
       <TabItem Header="Profiles">
-        <Grid Background="#1A2632" Margin="18">
-          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <StackPanel TextBlock.Foreground="#E4EDF4">
-            <TextBlock Text="Saved profiles" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock Text="Encrypted for your Windows user. Imported candidates are not yet connectable." TextWrapping="Wrap" Margin="0,6,0,14"/>
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+
+          <StackPanel>
+            <TextBlock Text="Saved profiles" Style="{StaticResource Section}"/>
+            <TextBlock Text="Profiles are encrypted for your Windows user account and never leave this computer."
+                       Style="{StaticResource Caption}" Margin="0,0,0,16"/>
           </StackPanel>
-          <WrapPanel Grid.Row="1">
+
+          <WrapPanel Grid.Row="1" Margin="0,0,0,12">
             <Button Content="Import clipboard" Click="ClipboardClick"/>
             <Button Content="Import file" Click="FileClick"/>
-            <Button Content="Fetch HTTPS subscription" Click="FetchClick"/>
+            <Button Content="Fetch subscription" Click="FetchClick"/>
             <Button Content="Refresh" Click="ProfilesRefreshClick"/>
-            <Button Content="Delete selected" Click="DeleteClick"/>
+            <Button Content="Delete" Click="DeleteClick"/>
           </WrapPanel>
-          <ListBox x:Name="ProfilesList" Grid.Row="2" DisplayMemberPath="Label" Margin="0,4,0,12"/>
-          <StackPanel Grid.Row="3">
-            <TextBlock Text="Subscription URL (not saved)" Foreground="#E4EDF4"/>
-            <PasswordBox x:Name="SubscriptionUrl" Margin="0,5,0,8" MaxLength="8192"/>
-            <TextBlock x:Name="ProfilesStatus" Foreground="#B4C5D3" TextWrapping="Wrap"/>
+
+          <Border Grid.Row="2" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}"
+                  BorderThickness="1" CornerRadius="10" Padding="6">
+            <ListBox x:Name="ProfilesList" DisplayMemberPath="Label" Padding="6"/>
+          </Border>
+
+          <StackPanel Grid.Row="3" Margin="0,16,0,0">
+            <TextBlock Text="Subscription URL (not saved)" Style="{StaticResource Caption}" Margin="0,0,0,6"/>
+            <PasswordBox x:Name="SubscriptionUrl" MaxLength="8192" Height="36" Width="480" HorizontalAlignment="Left"/>
+            <TextBlock x:Name="ProfilesStatus" Foreground="{StaticResource Muted}" Margin="0,10,0,0" FontSize="12"/>
           </StackPanel>
         </Grid>
       </TabItem>
-      <TabItem Header="Privacy">
-        <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
-          <TextBlock Text="Privacy status" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
-          <TextBlock Text="System-wide kill switch: not verified" Margin="0,0,0,8"/>
-          <TextBlock Text="DNS and IPv6 leakage: not verified" Margin="0,0,0,8"/>
-          <TextBlock Text="Public IP / location tests: not run" Margin="0,0,0,8"/>
-          <TextBlock Text="No external diagnostic traffic is generated automatically." TextWrapping="Wrap"/>
-        </StackPanel>
+
+      <TabItem Header="Protection">
+        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}"
+                BorderThickness="1" CornerRadius="12" Padding="26">
+          <StackPanel>
+            <TextBlock Text="What this build enforces" Style="{StaticResource Section}"/>
+            <TextBlock Text="Traffic is routed through the tunnel you connect to, and the service verifies the default route before it reports Connected."
+                       Margin="0,0,0,10" LineHeight="21"/>
+            <TextBlock Text="Engine binaries are pinned by SHA-256 and started by the service, never by the desktop application."
+                       Margin="0,0,0,10" LineHeight="21"/>
+            <TextBlock Text="A system-wide kill switch is not enabled in this build. If the tunnel drops, a firewall policy does not block your traffic."
+                       Margin="0,0,0,10" LineHeight="21"/>
+            <TextBlock Text="DNS is sent through the tunnel by the proxy engine. A leak test suite has not been run against this build."
+                       Margin="0,0,0,16" LineHeight="21"/>
+            <TextBlock Text="No diagnostic traffic is generated automatically." Style="{StaticResource Caption}"/>
+          </StackPanel>
+        </Border>
       </TabItem>
     </TabControl>
-    <TextBlock Grid.Row="2" Text="Connection remains disabled until network protection and the actual data path are verified." TextWrapping="Wrap" Foreground="#B4C5D3"/>
+
+    <TextBlock Grid.Row="2" Style="{StaticResource Caption}"
+               Text="SecureTunnel 0.2.0 — unsigned build. Windows SmartScreen may warn on first launch."/>
   </Grid>
 </Window>
