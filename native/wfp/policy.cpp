@@ -283,8 +283,22 @@ DWORD DeleteDual(HANDLE h,const DualTunnelKeys& k){
  if((e=DeleteOwned(h,k.base.base,k.udp4)))return e;
  return DeleteOwned(h,k.base.base,k.udp6);
 }
-DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel,bool verify){
+bool validLayeredKeys(const GlobalLayeredKeys& k){
+ if(!validDualKeys(k.ale))return false;
+ const GUID* all[25]={&k.ale.base.base.sublayer,&k.ale.base.base.block4,&k.ale.base.base.block6,
+  &k.ale.base.base.permit4,&k.ale.base.base.permit6,&k.ale.base.tunnel4,&k.ale.base.tunnel6,&k.ale.udp4,&k.ale.udp6};
+ unsigned n=9;
+ for(const auto& row:k.transport)for(const auto& id:row)all[n++]=&id;
+ for(unsigned i=0;i<n;i++){if(!nonzero(*all[i]))return false;for(unsigned j=0;j<i;j++)if(IsEqualGUID(*all[i],*all[j]))return false;}
+ return true;
+}
+DWORD DeleteTransport(HANDLE h,const GlobalLayeredKeys& k){
+ for(const auto& row:k.transport)for(const auto& id:row){DWORD e=DeleteOwned(h,k.ale.base.base,id);if(e)return e;}
+ return 0;
+}
+DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel,bool verify,const GlobalLayeredKeys* layered=nullptr){
  if(!validDual(k,scope,ep,transports,physical,tunnel))return ERROR_INVALID_PARAMETER;
+ if(layered&&(scope||!validLayeredKeys(*layered)))return ERROR_INVALID_PARAMETER;
  const auto& base=k.base.base;
  Blob scoped,allowed;DWORD e=0;if(scope&&(e=FwpmGetAppIdFromFileName0(scope,&scoped.p)))return e;
  if(ep){
@@ -299,6 +313,7 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
  }else{
   if((e=tx.Begin()))return e;
   if((e=EnsureSublayer(s.h,base))||(e=DeleteDual(s.h,k)))return e;
+  if(layered&&(e=DeleteTransport(s.h,*layered)))return e;
  }
  auto rule=[&](const GUID& id,const GUID& layer,FWP_ACTION_TYPE action,UINT8 weight,FWPM_FILTER_CONDITION0* c,UINT32 n,bool present)->DWORD{
   if(verify)return VerifyExact(s.h,base,id,layer,action,weight,c,n,present);
@@ -326,6 +341,32 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
  if(tunnel){tl=tunnel->luid.Value;tc[count++]=InterfaceCondition(&tl);}
  if((e=rule(k.base.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
  if((e=rule(k.base.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
+ if(layered){
+  // Transport-layer rules also cover packets of already-established flows.
+  // Microsoft's layer-specific condition table permits remote IP/port,
+  // protocol and local interface at these four layers, but NOT ALE_APP_ID.
+  // Never authorize an unconstrained physical interface or protocol range.
+  const GUID* layers[]={&FWPM_LAYER_OUTBOUND_TRANSPORT_V4,&FWPM_LAYER_OUTBOUND_TRANSPORT_V6,
+                        &FWPM_LAYER_INBOUND_TRANSPORT_V4,&FWPM_LAYER_INBOUND_TRANSPORT_V6};
+  for(unsigned i=0;i<4;i++){
+   const auto& ids=layered->transport[i];const auto& layer=*layers[i];
+   const uint16_t family=(i%2==0)?AF_INET:AF_INET6;
+   if((e=rule(ids[0],layer,FWP_ACTION_BLOCK,1,nullptr,0,true)))return e;
+   for(UINT32 bit=1;bit<=2;bit*=2){
+    bool active=ep&&ep->family==family&&(transports&bit)!=0;
+    FWPM_FILTER_CONDITION0 c[5]{};FWP_BYTE_ARRAY16 ip6{};UINT64 luid=0;
+    if(active){
+     Endpoint copy=*ep;copy.protocol=bit==1?IPPROTO_TCP:IPPROTO_UDP;
+     luid=physical->luid.Value;EndpointConditions(copy,allowed.p,&luid,ip6,c);
+    }
+    // Skip only ALE_APP_ID. Four exact transport conditions remain.
+    if((e=rule(ids[bit],layer,FWP_ACTION_PERMIT,15,c+1,4,active)))return e;
+   }
+   UINT64 tunnelLuid=tunnel?tunnel->luid.Value:0;
+   auto condition=InterfaceCondition(&tunnelLuid);
+   if((e=rule(ids[3],layer,FWP_ACTION_PERMIT,14,&condition,1,tunnel!=nullptr)))return e;
+  }
+ }
  return tx.Commit();
 }
 }
@@ -369,4 +410,35 @@ DWORD VerifyGlobalALECandidate(const DualTunnelKeys& k,const Endpoint* ep,UINT32
  return DualPolicy(k,nullptr,ep,transports,physical,tunnel,true);
 }
 
+DWORD ApplyGlobalLayeredCandidate(const GlobalLayeredKeys& k,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k.ale,nullptr,ep,transports,physical,tunnel,false,&k);
+}
+DWORD VerifyGlobalLayeredCandidate(const GlobalLayeredKeys& k,const Endpoint* ep,UINT32 transports,const InterfaceIdentity* physical,const InterfaceIdentity* tunnel){
+ return DualPolicy(k.ale,nullptr,ep,transports,physical,tunnel,true,&k);
+}
+DWORD RemoveGlobalLayeredCandidate(const GlobalLayeredKeys& k){
+ if(!validLayeredKeys(k))return ERROR_INVALID_PARAMETER;
+ Session s;DWORD e=s.Open();if(e)return e;Tx tx{s.h};if((e=tx.Begin()))return e;
+ bool exists=false;if((e=CheckSublayer(s.h,k.ale.base.base,exists)))return e;
+ if(!exists)return tx.Commit();
+ if((e=DeleteTransport(s.h,k))||(e=DeleteDual(s.h,k.ale)))return e;
+ if((e=FwpmSubLayerDeleteByKey0(s.h,&k.ale.base.base.sublayer)))return e;
+ return tx.Commit();
+}
+DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys& k){
+ if(!validLayeredKeys(k))return ERROR_INVALID_PARAMETER;
+ Session s;DWORD e=s.Open();if(e)return e;Tx tx{s.h};
+ e=FwpmTransactionBegin0(s.h,FWPM_TXN_READ_ONLY);if(e)return e;tx.pending=true;
+ bool exists=false;if((e=CheckSublayer(s.h,k.ale.base.base,exists)))return e;if(exists)return ERROR_ALREADY_EXISTS;
+ const auto& a=k.ale;
+ const GUID* ids[]={&a.base.base.block4,&a.base.base.block6,&a.base.base.permit4,&a.base.base.permit6,&a.base.tunnel4,&a.base.tunnel6,&a.udp4,&a.udp6};
+ auto absent=[&](const GUID& id)->DWORD{
+  FWPM_FILTER0* f=nullptr;DWORD code=FwpmFilterGetByKey0(s.h,&id,&f);
+  if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+  return code==FWP_E_FILTER_NOT_FOUND?0:(code?code:ERROR_ALREADY_EXISTS);
+ };
+ for(auto id:ids)if((e=absent(*id)))return e;
+ for(const auto& row:k.transport)for(const auto& id:row)if((e=absent(id)))return e;
+ return tx.Commit();
+}
 }

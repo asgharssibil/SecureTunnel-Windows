@@ -45,4 +45,13 @@ DWORD VerifyDualPolicyAbsent(const DualTunnelKeys&);
 // Never apply on a non-isolated system before qualification and recovery.
 DWORD ApplyGlobalALECandidate(const DualTunnelKeys&,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
 DWORD VerifyGlobalALECandidate(const DualTunnelKeys&,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
+// V3 combines ALE outbound authorization and inbound/outbound transport rules
+// in one transaction. Each transport row has block, TCP, UDP, tunnel keys.
+// No transport-layer app identity: ALE remains independently necessary.
+// Candidate is intentionally not exported by the shipping bridge.
+struct GlobalLayeredKeys { DualTunnelKeys ale; GUID transport[4][4]; };
+DWORD ApplyGlobalLayeredCandidate(const GlobalLayeredKeys&,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
+DWORD VerifyGlobalLayeredCandidate(const GlobalLayeredKeys&,const Endpoint*,UINT32,const InterfaceIdentity*,const InterfaceIdentity*);
+DWORD RemoveGlobalLayeredCandidate(const GlobalLayeredKeys&);
+DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys&);
 }

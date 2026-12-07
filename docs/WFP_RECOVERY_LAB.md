@@ -13,3 +13,17 @@ Build from an elevated VS developer command prompt with the Windows SDK:
 cl /nologo /EHsc /std:c++17 /W4 /DST_ISOLATED_GLOBAL_LAB /Fe:WfpIsolatedGlobalLab.exe native\wfp\recovery-lab.cpp native\wfp\policy.cpp
 ```
 Only in the isolated VM, with a new journal path, the explicit mode is `--isolated-vm-global <journal> normal`. Recovery is `--recover <journal>`. The global experiment is block-only ALE readback, not a packet capture or leak proof. A successful scoped test cannot qualify global filters, established sockets, boot, DNS, interface changes, or the user's VPN. Do not enable production Connect on this basis.
+
+## Layered global transport candidate (V3)
+
+The new candidate adds persistent IPv4/IPv6 inbound/outbound transport filters to the existing ALE outbound policy in a single transaction. It has 25 unique journaled GUIDs (one sublayer, 24 possible filters), with exact condition readback and exact-key removal/absence verification. Transport exceptions have a precise local interface, numeric remote IP/port, and TCP/UDP protocol; the tunnel exception is interface-specific. ALE remains separately app-specific for outbound endpoint authorization. Transport itself has no app identity. This does not yet qualify kernel transport, inbound app authorization, non-transport packets, forwarding, boot-time, DHCP/ND or established-flow behavior.
+
+Compile-only on hosted CI: `WfpIsolatedLayeredLab.exe`. No valid global policy applied by hosted CI. On a disposable VM with independent hypervisor console and a verified snapshot, use the separate V3 journal:
+
+1. `WfpIsolatedLayeredLab.exe --prepare <new-journal>` (administrator-protected directory). Copy the journal off-guest and confirm the snapshot before proceeding.
+2. `WfpIsolatedLayeredLab.exe --isolated-vm-layered <journal> normal` (or crash/hang). This is a block-only readback/recovery experiment, not a traffic test. Do not run on a remotely managed machine or production host.
+3. If interrupted, use the independent console and `WfpIsolatedLayeredLab.exe --recover <journal>` or revert the snapshot. Never use V1 journal or legacy binary for this variant.
+
+The V3 binary requires an existing journal and absence of every owned rule before launch. The worker is job-contained and the supervisor removes only owned keys. A supervisor crash may still require external recovery. Actual packet capture, pre-existing TCP/UDP flows, IPv6 and physical link transitions must be measured independently before production use.
+
+Reference: https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-conditions-available-at-each-filtering-layer

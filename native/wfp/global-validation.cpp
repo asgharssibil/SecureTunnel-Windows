@@ -13,6 +13,19 @@ int main(){
  if(st::ApplyGlobalALECandidate(k,nullptr,3,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 4;
  if(st::ApplyDualTunnelPolicy(k,nullptr,nullptr,0,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 5;
  if(st::VerifyDualTunnelPolicy(k,nullptr,nullptr,0,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 6;
- std::puts("Global ALE candidate: invalid inputs and null scoped entry rejected; NO global policy installed");
+ st::GlobalLayeredKeys layered{};layered.ale=k;
+ if(st::ApplyGlobalLayeredCandidate(layered,nullptr,0,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 7;
+ if(st::VerifyGlobalLayeredCandidate(layered,nullptr,0,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 8;
+ if(st::RemoveGlobalLayeredCandidate(layered)!=ERROR_INVALID_PARAMETER)return 9;
+ if(st::VerifyGlobalLayeredAbsent(layered)!=ERROR_INVALID_PARAMETER)return 10;
+ for(auto& row:layered.transport)for(auto& id:row)if(FAILED(CoCreateGuid(&id)))return 11;
+ // Reject a cross-layer key alias and invalid transport mask, even with
+ // otherwise valid unique IDs. Never apply a valid global rule on CI.
+ GUID saved=layered.transport[3][3];layered.transport[3][3]=layered.ale.base.base.block4;
+ if(st::ApplyGlobalLayeredCandidate(layered,nullptr,0,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 12;
+ layered.transport[3][3]=saved;
+ if(st::ApplyGlobalLayeredCandidate(layered,nullptr,3,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 13;
+ if(st::VerifyGlobalLayeredCandidate(layered,nullptr,4,nullptr,nullptr)!=ERROR_INVALID_PARAMETER)return 14;
+ std::puts("Global ALE and layered transport candidates: invalid inputs rejected; NO global policy installed");
  return 0;
 }
