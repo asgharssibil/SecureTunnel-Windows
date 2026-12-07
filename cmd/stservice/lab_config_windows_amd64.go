@@ -1,0 +1,64 @@
+//go:build windows && amd64
+
+package main
+
+import(
+ "bytes"
+ "encoding/json"
+ "errors"
+ "io"
+ "net/netip"
+ "os"
+ "path/filepath"
+ "strings"
+ "securetunnel/windows/internal/session"
+ "securetunnel/windows/internal/staging"
+)
+
+// Administrative lab configuration, never accepted on a user pipe.
+// Deliberately separate from production qualification: WFP scope is the
+// service executable only, not the entire OS or the native engine.
+type labConfig struct{
+ Version int
+ PlanRoot,SessionRoot,JournalRoot string
+ WFPDLL,WFPSHA256 string
+ Binaries session.Binaries
+ TunnelDNS netip.Addr
+ HealthServer netip.AddrPort
+ HealthName string
+}
+func validLabConfig(c labConfig)bool{
+ if c.Version!=1||!c.TunnelDNS.IsValid()||c.TunnelDNS.IsUnspecified()||c.TunnelDNS.IsMulticast()||c.TunnelDNS.IsLoopback()||c.TunnelDNS.Is4In6()||c.TunnelDNS.Zone()!=""||!c.HealthServer.IsValid()||c.HealthServer.Port()==0||c.HealthName==""||len(c.HealthName)>253||strings.ContainsAny(c.HealthName," /\\:\r\n\x00"){return false}
+ roots:=[]string{c.PlanRoot,c.SessionRoot,c.JournalRoot}
+ for i,v:=range roots{
+  if !filepath.IsAbs(v)||filepath.Clean(v)!=v{return false}
+  for j:=0;j<i;j++{if overlap(v,roots[j]){return false}}
+ }
+ return filepath.IsAbs(c.WFPDLL)&&filepath.Clean(c.WFPDLL)==c.WFPDLL
+}
+func overlap(a,b string)bool{
+ a,b=strings.ToLower(a),strings.ToLower(b)
+ return a==b||strings.HasPrefix(a,b+string(filepath.Separator))||strings.HasPrefix(b,a+string(filepath.Separator))
+}
+func decodeLabConfig(b []byte)(labConfig,error){
+ var c labConfig;bad:=errors.New("invalid isolated session lab configuration")
+ if len(b)==0||len(b)>32768{return c,bad}
+ d:=json.NewDecoder(bytes.NewReader(b));d.DisallowUnknownFields()
+ if d.Decode(&c)!=nil||d.Decode(new(any))!=io.EOF||!validLabConfig(c){return labConfig{},bad}
+ return c,nil
+}
+func initLabConfig(root,input string)error{
+ lease,e:=staging.OpenProtectedRoot(root);if e!=nil{return e};defer lease.Close()
+ f,e:=os.Open(input);if e!=nil{return e};defer f.Close()
+ b,e:=io.ReadAll(io.LimitReader(f,32769));if e!=nil{return e}
+ c,e:=decodeLabConfig(b);if e!=nil{return e}
+ for _,v:=range []string{c.PlanRoot,c.SessionRoot,c.JournalRoot,filepath.Dir(c.WFPDLL)}{if overlap(root,v){return errors.New("overlapping lab roots")}}
+ return staging.Create(filepath.Join(lease.Path(),"session-lab.dpapi"),b)
+}
+func loadLabConfig(root string)(labConfig,*staging.ProtectedRoot,error){
+ lease,e:=staging.OpenProtectedRoot(root);if e!=nil{return labConfig{},nil,e}
+ b,e:=staging.Read(filepath.Join(lease.Path(),"session-lab.dpapi"));if e!=nil{lease.Close();return labConfig{},nil,e}
+ c,e:=decodeLabConfig(b);if e!=nil{lease.Close();return labConfig{},nil,e}
+ for _,v:=range []string{c.PlanRoot,c.SessionRoot,c.JournalRoot,filepath.Dir(c.WFPDLL)}{if overlap(root,v){lease.Close();return labConfig{},nil,errors.New("overlapping lab roots")}}
+ return c,lease,nil
+}

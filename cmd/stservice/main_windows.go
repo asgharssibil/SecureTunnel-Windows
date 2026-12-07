@@ -20,6 +20,7 @@ import(
 const name="SecureTunnelWindows"
 type service struct{
  userSID string
+ labRoot string
  root string
  splitRoot string
  dns netip.Addr
@@ -28,6 +29,7 @@ type service struct{
  source netip.Addr
 }
 func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<- svc.Status)(bool,uint32){
+ if s.labRoot!=""{return s.executeLab(requests,status)}
  status<-svc.Status{State:svc.StartPending,WaitHint:5000}
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
  var provision control.ProvisionHandler
@@ -109,6 +111,16 @@ func main(){
  // Admin-only development policy initializer. No change to active sessions.
  if len(os.Args)>=6&&os.Args[1]=="--init-split-policy"{
   if e:=session.CreateProtectedSplitPolicy(os.Args[2],session.SplitPolicy{ProfileID:os.Args[3],Mode:engine.SplitMode(os.Args[4]),Paths:os.Args[5:]});e!=nil{os.Exit(2)}
+  return
+ }
+ if len(os.Args)==4&&os.Args[1]=="--init-session-lab-config"{
+  if e:=initLabConfig(os.Args[2],os.Args[3]);e!=nil{os.Exit(2)}
+  return
+ }
+ if len(os.Args)==4&&os.Args[2]=="--isolated-session-lab"{
+  s:=service{userSID:os.Args[1],labRoot:os.Args[3]}
+  if _,e:=control.Descriptor(s.userSID);e!=nil||s.labRoot==""{os.Exit(2)}
+  if e:=svc.Run(name,s);e!=nil{os.Exit(1)}
   return
  }
  if len(os.Args)!=2&&len(os.Args)!=5&&len(os.Args)!=7&&len(os.Args)!=12{os.Exit(2)}

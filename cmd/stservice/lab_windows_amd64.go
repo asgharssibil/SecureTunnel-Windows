@@ -1,0 +1,106 @@
+//go:build windows && amd64
+
+package main
+
+import(
+ "context"
+ "errors"
+ "net"
+ "os"
+ "path/filepath"
+ "sync/atomic"
+ "time"
+ "golang.org/x/sys/windows/svc"
+ "securetunnel/windows/internal/control"
+ "securetunnel/windows/internal/guard"
+ "securetunnel/windows/internal/lifecycle"
+ "securetunnel/windows/internal/network"
+ "securetunnel/windows/internal/session"
+ "securetunnel/windows/internal/staging"
+)
+
+// Explicit isolated lab only. No global firewall rules, no public probe
+// default, no DNS bootstrap while a session is active. CanConnect remains
+// false in IPC because system-wide protection is not qualified.
+func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.Status)(bool,uint32){
+ status<-svc.Status{State:svc.StartPending,WaitHint:30000}
+ ctx,cancel:=context.WithCancel(context.Background());defer cancel()
+ c,configLease,e:=loadLabConfig(s.labRoot);if e!=nil{return true,20};defer configLease.Close()
+ journalLease,e:=staging.OpenProtectedRoot(c.JournalRoot);if e!=nil{return true,21};defer journalLease.Close()
+ dllLease,e:=staging.OpenProtectedRoot(filepath.Dir(c.WFPDLL));if e!=nil{return true,21};defer dllLease.Close()
+ scope,e:=os.Executable();if e!=nil{return true,21}
+ scopeLease,e:=staging.OpenProtectedRoot(filepath.Dir(scope));if e!=nil{return true,21};defer scopeLease.Close()
+ journal:=filepath.Join(journalLease.Path(),"wfp-policy-v2.dpapi")
+ var keys guard.DualKeys
+ if _,e=os.Lstat(journal);os.IsNotExist(e){keys,e=guard.CreateDualJournal(journal,scope)}else if e==nil{keys,e=guard.ReadDualJournal(journal,scope)}
+ if e!=nil{return true,21}
+ var factory atomic.Pointer[session.Factory]
+ bad:=errors.New("lab interface unavailable")
+ endpoint:=func(ctx context.Context,p lifecycle.Profile)(*guard.DualEndpoint,error){
+  if ctx.Err()!=nil{return nil,ctx.Err()}
+  f:=factory.Load();if f==nil{return nil,bad}
+  plan,e:=f.Plan(p);if e!=nil{return nil,bad}
+  index,e:=network.BestInterface(plan.Endpoint().Addr());if e!=nil{return nil,bad}
+  n,e:=net.InterfaceByIndex(int(index));if e!=nil||n.Flags&net.FlagUp==0||n.Flags&net.FlagLoopback!=0{return nil,bad}
+  switch n.Name{case "SecureTunnelAWG","SecureTunnelWG","SecureTunnelProxy":return nil,bad}
+  identity,e:=guard.Interface(index);if e!=nil{return nil,bad}
+  tcp,udp:=plan.Transport()
+  var mask uint32
+  if tcp{mask|=guard.TransportTCP};if udp{mask|=guard.TransportUDP}
+  if mask==0{return nil,bad}
+  return &guard.DualEndpoint{Address:plan.Endpoint(),Transports:mask,Physical:identity},nil
+ }
+ tunnel:=func(ctx context.Context,p lifecycle.Profile)(guard.Identity,error){
+  if ctx.Err()!=nil{return guard.Identity{},ctx.Err()}
+  name:=""
+  switch p.Engine{case "AmneziaWG":name="SecureTunnelAWG";case "WireGuard":name="SecureTunnelWG";case "sing-box":name="SecureTunnelProxy";default:return guard.Identity{},bad}
+  n,e:=net.InterfaceByName(name);if e!=nil||n.Flags&net.FlagUp==0{return guard.Identity{},bad}
+  return guard.Interface(uint32(n.Index))
+ }
+ g,e:=guard.NewDualScoped(c.WFPDLL,c.WFPSHA256,scope,keys,endpoint,tunnel);if e!=nil{return true,21}
+ // On restart establish a scoped block-only hold before accepting commands.
+ // This does not claim orphan native engines have been retired.
+ if e=g.Hold(ctx,lifecycle.Profile{});e!=nil{return true,21}
+ runtime,e:=session.NewProtectedRuntime(ctx,session.RuntimeConfig{
+  Binaries:c.Binaries,PlanRoot:c.PlanRoot,SessionRoot:c.SessionRoot,
+  Health:network.HTTPSProbe{Server:c.HealthServer,ServerName:c.HealthName},
+  Mode:lifecycle.Strict,Timeout:15*time.Second,
+ },g);if e!=nil{return true,22}
+ factory.Store(runtime.Factory)
+ // Do not share the session guard with bootstrap DNS. Only numeric
+ // endpoints are allowed in this mode until combined DNS policy is ready.
+ boot,e:=session.NewEndpointBootstrap(c.TunnelDNS,nil);if e!=nil{_ = runtime.Close();return true,23}
+ l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}
+ defer l.Close()
+ provision,e:=control.Listen(control.ProvisionPipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}
+ defer provision.Close()
+ count:=2
+ done:=make(chan error,2)
+ go func(){done<-control.RunSessionHost(ctx,l,s.userSID,runtime.Manager,runtime.Factory.Lookup,2*time.Second,2*time.Minute)}()
+ go func(){done<-control.ServeProvision(ctx,provision,s.userSID,session.Provision(boot,runtime.Store.Store))}()
+ running:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
+ status<-running
+ finish:=func(code uint32)(bool,uint32){
+  cancel()
+  deadline:=time.NewTimer(130*time.Second);defer deadline.Stop()
+  tick:=time.NewTicker(5*time.Second);defer tick.Stop()
+  checkpoint:=uint32(1)
+  pending:=func(){status<-svc.Status{State:svc.StopPending,WaitHint:15000,CheckPoint:checkpoint};checkpoint++}
+  pending()
+  for count>0{select{
+   case err:=<-done:count--;if err!=nil&&code==0{code=25}
+   case <-tick.C:pending()
+   case <-deadline.C:return true,26
+  }}
+  // The host has already retired the backend; Close also verifies shutdown
+  // and releases the root leases. Strict retains its journaled scoped hold.
+  if e:=runtime.Close();e!=nil{return true,27}
+  return code!=0,code
+ }
+ for{select{
+ case <-done:count--;return finish(25)
+ case r,ok:=<-requests:
+  if !ok{return finish(0)}
+  switch r.Cmd{case svc.Interrogate:status<-running;case svc.Stop,svc.Shutdown:return finish(0)}
+ }}
+}

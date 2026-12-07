@@ -1,0 +1,21 @@
+//go:build windows && amd64
+
+package main
+import("encoding/json";"net/netip";"testing")
+func TestLabConfigStrictValidation(t *testing.T){
+ c:=labConfig{Version:1,PlanRoot:"C:\\ST\\Plans",SessionRoot:"C:\\ST\\Sessions",JournalRoot:"C:\\ST\\Journal",WFPDLL:"C:\\ST\\Bin\\SecureTunnel.Wfp.dll",TunnelDNS:netip.MustParseAddr("192.0.2.53"),HealthServer:netip.MustParseAddrPort("192.0.2.40:443"),HealthName:"health.example.test"}
+ b,e:=json.Marshal(c);if e!=nil{t.Fatal(e)}
+ if _,e=decodeLabConfig(b);e!=nil{t.Fatal("valid shape rejected",e)}
+ if _,e=decodeLabConfig(append(b,[]byte("{}")...));e==nil{t.Fatal("trailing document accepted")}
+ for _,edit:=range []func(*labConfig){
+  func(c *labConfig){c.Version=2},
+  func(c *labConfig){c.SessionRoot="c:\\st\\plans\\nested"},
+  func(c *labConfig){c.JournalRoot="c:\\st\\PLANS"},
+  func(c *labConfig){c.WFPDLL="relative.dll"},
+  func(c *labConfig){c.HealthName="wrong/name"},
+  func(c *labConfig){c.TunnelDNS=netip.IPv4Unspecified()},
+ }{
+  v:=c;edit(&v);raw,_:=json.Marshal(v)
+  if _,e=decodeLabConfig(raw);e==nil{t.Fatal("invalid configuration accepted")}
+ }
+}

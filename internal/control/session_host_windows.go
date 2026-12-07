@@ -41,6 +41,6 @@ func RunSessionHost(ctx context.Context,l net.Listener,sid string,b MonitoredBac
  if e=d.Close(stop);e!=nil{return errors.New("session shutdown not confirmed")}
  if !pipeFinished{select{case pipeErr=<-pipeDone:case <-stop.Done():return errors.New("pipe shutdown timed out")}}
  if !monitorFinished{select{case monitorErr=<-monitorDone:case <-stop.Done():return errors.New("monitor shutdown timed out")}}
- if pipeErr!=nil||monitorErr!=nil{return errors.New("session host interrupted")}
+ if pipeErr!=nil||monitorErr!=nil||ctx.Err()==nil{return errors.New("session host interrupted")}
  return nil
 }
