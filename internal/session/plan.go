@@ -27,6 +27,24 @@ func(p Plan)Target()lifecycle.Profile{return p.target}
 func(p Plan)Endpoint()netip.AddrPort{return p.endpoint}
 func(p Plan)Transport()(tcp,udp bool){return p.tcp,p.udp}
 func(p Plan)String()string{return "Validated connection plan (redacted)"}
+
+// FullTunnel reports whether the compiled plan installs a default route over
+// its tunnel adapter. Proxy plans always do (auto_route); a WireGuard or
+// AmneziaWG plan does only when its AllowedIPs cover a default route. The
+// route probe uses this so a deliberately split tunnel is not rejected for
+// not owning the default route.
+func(p Plan)FullTunnel()bool{
+ if p.target.Engine=="sing-box"{return strings.Contains(p.config,`"auto_route":true`)}
+ for _,line:=range strings.Split(p.config,"\n"){
+  k,v,ok:=strings.Cut(line,"=")
+  if !ok||!strings.EqualFold(strings.TrimSpace(k),"AllowedIPs"){continue}
+  for _,item:=range strings.Split(v,","){
+   item=strings.TrimSpace(item)
+   if item=="0.0.0.0/0"||item=="::/0"{return true}
+  }
+ }
+ return false
+}
 func(p Plan)GoString()string{return p.String()}
 
 func validID(s string)bool{

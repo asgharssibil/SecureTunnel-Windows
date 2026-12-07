@@ -218,6 +218,7 @@ func New(cfg Config) (*Service, error) {
 func routeProbe(plan session.Plan) engine.Probe {
 	engineName := plan.Target().Engine
 	name := tunnelAdapterName(engineName)
+	fullTunnel := plan.FullTunnel()
 	return func(ctx context.Context, generation uint64) error {
 		if generation == 0 || name == "" {
 			return errors.New("invalid route probe")
@@ -233,7 +234,12 @@ func routeProbe(plan session.Plan) engine.Probe {
 		if e != nil || len(addrs) == 0 {
 			return errors.New("tunnel interface has no address")
 		}
-		// Every supported engine installs a default route over the tunnel.
+		// A full-tunnel plan must own the default route. A deliberately split
+		// WireGuard plan only has to bring its adapter up; requiring the
+		// default route there would reject a configuration that is correct.
+		if !fullTunnel {
+			return nil
+		}
 		index, e := network.BestInterface(netip.MustParseAddr("1.1.1.1"))
 		if e != nil || index != uint32(ifi.Index) {
 			return errors.New("default route does not use the tunnel")
