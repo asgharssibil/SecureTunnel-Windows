@@ -21,6 +21,10 @@ func TestWindowsBoundHTTPSProbe(t *testing.T){
   if e=windows.SetsockoptInt(h,level,31,value);e!=nil{t.Fatal("diagnostic setsockopt",e)}
   got,e:=windows.GetsockoptInt(h,level,31);if e!=nil{t.Fatal("diagnostic getsockopt",e)}
   t.Logf("synthetic socket readback: matches input=%v matches host index=%v",uint32(got)==uint32(value),uint32(got)==index)
+  if uint32(got)!=index{t.Fatal("native host-order interface index mismatch")}
+  // Resetting the interface must never be treated as a successful binding.
+  if e=windows.SetsockoptInt(h,level,31,0);e!=nil{t.Fatal("diagnostic reset",e)}
+  reset,e:=windows.GetsockoptInt(h,level,31);if e!=nil||uint32(reset)!=0{t.Fatal("unexpected reset readback",e)}
   roots:=x509.NewCertPool();roots.AddCert(srv.Certificate())
   p:=HTTPSProbe{Server:target,ServerName:"example.com",Source:source,Roots:roots,VerifyRoute:binding.Verify,SocketControl:func(c context.Context,n,a string,r syscall.RawConn)error{e:=binding.Control(c,n,a,r);if e!=nil{t.Log("binding stage:",e)}else{t.Log("binding control passed")};return e}}
   ctx,cancel:=context.WithTimeout(context.Background(),15*time.Second);defer cancel()
