@@ -12,6 +12,7 @@ import(
  "path/filepath"
  "strings"
  "securetunnel/windows/internal/session"
+ "securetunnel/windows/internal/lifecycle"
  "securetunnel/windows/internal/staging"
 )
 
@@ -26,10 +27,17 @@ type labConfig struct{
  TunnelDNS netip.Addr
  HealthServer netip.AddrPort
  HealthName string
+ // Empty defaults to Strict. Off requires an explicit administrative
+ // isolated-VM decision. A split policy is never enabled implicitly.
+ Mode lifecycle.KillMode
+ SplitRoot string
 }
 func validLabConfig(c labConfig)bool{
  if c.Version!=1||!c.TunnelDNS.IsValid()||c.TunnelDNS.IsUnspecified()||c.TunnelDNS.IsMulticast()||c.TunnelDNS.IsLoopback()||c.TunnelDNS.Is4In6()||c.TunnelDNS.Zone()!=""||!validLabHealthServer(c.HealthServer)||c.HealthName==""||len(c.HealthName)>253||strings.ContainsAny(c.HealthName," /\\:\r\n\x00"){return false}
+ if c.Mode!=""&&c.Mode!=lifecycle.Strict&&c.Mode!=lifecycle.Off{return false}
+ if c.SplitRoot!=""&&c.Mode!=lifecycle.Off{return false}
  roots:=[]string{c.PlanRoot,c.SessionRoot,c.JournalRoot}
+ if c.SplitRoot!=""{roots=append(roots,c.SplitRoot)}
  for i,v:=range roots{
   if !filepath.IsAbs(v)||filepath.Clean(v)!=v{return false}
   for j:=0;j<i;j++{if overlap(v,roots[j]){return false}}
@@ -39,7 +47,7 @@ func validLabConfig(c labConfig)bool{
 // Reject destinations that cannot represent a remote, unicast health peer.
 func validLabHealthServer(server netip.AddrPort) bool {
  a := server.Addr()
- return server.IsValid() && server.Port()!=0 && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLoopback() && !a.Is4In6() && a.Zone()==""
+ return server.IsValid() && server.Port()!=0 && !a.IsUnspecified() && !a.IsMulticast() && !a.IsLoopback() && !a.IsLinkLocalUnicast() && !a.Is4In6() && a.Zone()==""
 }
 func overlap(a,b string)bool{
  a,b=strings.ToLower(a),strings.ToLower(b)
@@ -57,13 +65,23 @@ func initLabConfig(root,input string)error{
  f,e:=os.Open(input);if e!=nil{return e};defer f.Close()
  b,e:=io.ReadAll(io.LimitReader(f,32769));if e!=nil{return e}
  c,e:=decodeLabConfig(b);if e!=nil{return e}
- for _,v:=range []string{c.PlanRoot,c.SessionRoot,c.JournalRoot,filepath.Dir(c.WFPDLL)}{if overlap(root,v){return errors.New("overlapping lab roots")}}
+ for _,v:=range labRoots(c){if overlap(root,v){return errors.New("overlapping lab roots")}}
  return staging.Create(filepath.Join(lease.Path(),"session-lab.dpapi"),b)
 }
 func loadLabConfig(root string)(labConfig,*staging.ProtectedRoot,error){
  lease,e:=staging.OpenProtectedRoot(root);if e!=nil{return labConfig{},nil,e}
  b,e:=staging.Read(filepath.Join(lease.Path(),"session-lab.dpapi"));if e!=nil{lease.Close();return labConfig{},nil,e}
  c,e:=decodeLabConfig(b);if e!=nil{lease.Close();return labConfig{},nil,e}
- for _,v:=range []string{c.PlanRoot,c.SessionRoot,c.JournalRoot,filepath.Dir(c.WFPDLL)}{if overlap(root,v){lease.Close();return labConfig{},nil,errors.New("overlapping lab roots")}}
+ for _,v:=range labRoots(c){if overlap(root,v){lease.Close();return labConfig{},nil,errors.New("overlapping lab roots")}}
  return c,lease,nil
+}
+
+func labRoots(c labConfig)[]string{
+ roots:=[]string{c.PlanRoot,c.SessionRoot,c.JournalRoot,filepath.Dir(c.WFPDLL)}
+ if c.SplitRoot!=""{roots=append(roots,c.SplitRoot)}
+ return roots
+}
+func(c labConfig)killMode()lifecycle.KillMode{
+ if c.Mode==lifecycle.Off{return lifecycle.Off}
+ return lifecycle.Strict
 }

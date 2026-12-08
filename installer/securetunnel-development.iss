@@ -35,7 +35,9 @@ begin
   if CompareText(ExpandConstant('{app}'), ExpandConstant('{pf64}\SecureTunnel Development')) <> 0 then
     Result := 'The development preview requires its fixed Program Files directory.'
   else if DirExists(ExpandConstant('{app}')) then
-    Result := 'An existing preview or installation directory was found. Uninstall it first; no in-place overwrite is permitted.';
+    Result := 'An existing preview or installation directory was found. Uninstall it first; no in-place overwrite is permitted.'
+  else if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\SecureTunnelWindows') then
+    Result := 'A reserved service already exists. This installer will not overwrite it.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

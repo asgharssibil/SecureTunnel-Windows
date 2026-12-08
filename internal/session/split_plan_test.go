@@ -12,3 +12,18 @@ func TestCompileSplitPlan(t *testing.T){
  }
  p,e:=CompileSplitPlan(id,"trojan",raw,ip,dns,lifecycle.Strict,engine.SplitDisabled,nil);if e!=nil||p!=base{t.Fatal("full tunnel changed",e)}
 }
+
+func TestLabSplitRejectsStaleAndBroadComplement(t *testing.T){
+ ip,dns:=netip.MustParseAddr("192.0.2.10"),netip.MustParseAddr("192.0.2.53")
+ raw:="trojan://synthetic@example.test:443"
+ paths:=[]string{"C:\\Apps\\browser.exe"}
+ policy:=&SplitPolicy{ProfileID:id,Mode:engine.SplitBypassSelected,Paths:paths}
+ for _,mode:=range []engine.SplitMode{engine.SplitBypassSelected,engine.SplitIncludeSelected}{
+  p,e:=CompileSplitPlan(id,"trojan",raw,ip,dns,lifecycle.Off,mode,paths);if e!=nil{t.Fatal(e)}
+  if p.MatchesLabSplit(nil)||p.MatchesLabSplit(policy)!=(mode==engine.SplitBypassSelected){t.Fatal("incorrect split admission")}
+  stale:=*policy;stale.Paths=[]string{"C:\\Apps\\other.exe"}
+  if p.MatchesLabSplit(&stale){t.Fatal("stale policy accepted")}
+ }
+ full,e:=Compile(id,"trojan",raw,ip,dns);if e!=nil{t.Fatal(e)}
+ if !full.MatchesLabSplit(nil)||full.MatchesLabSplit(policy){t.Fatal("implicit fallback accepted")}
+}

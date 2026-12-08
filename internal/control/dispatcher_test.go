@@ -64,3 +64,16 @@ func TestLabStatusNeverClaimsProductionProtection(t *testing.T){
   e=d.Close(ctx);cancel();if e!=nil{t.Fatal(e)}
  }
 }
+
+func TestRecoveryCommandAcknowledgesPreviousFailure(t *testing.T){
+ b:=&testBackend{state:lifecycle.Status{State:lifecycle.Guarded,Generation:5,ErrorCode:"GUARD_POLICY_LOST"}}
+ d,e:=NewDispatcher(b,func(string)(lifecycle.Profile,error){return lifecycle.Profile{},errors.New("unused")});if e!=nil{t.Fatal(e)}
+ ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second);defer cancel();defer d.Close(ctx)
+ if v:=d.Dispatch(Request{Version:Version,Operation:"status"});v.ErrorCode!="GUARD_POLICY_LOST"||v.Busy{t.Fatal(v)}
+ if v:=d.Dispatch(Request{Version:Version,Operation:"disconnect"});!v.Busy||v.ErrorCode!=""{t.Fatal("recovery command not acknowledged",v)}
+ for{
+  v:=d.Dispatch(Request{Version:Version,Operation:"status"})
+  if !v.Busy{if v.ErrorCode!=""||v.State!="Guarded"{t.Fatal(v)};break}
+  select{case <-ctx.Done():t.Fatal("recovery command timed out");case <-time.After(time.Millisecond):}
+ }
+}

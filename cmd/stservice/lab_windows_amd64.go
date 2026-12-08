@@ -12,6 +12,8 @@ import(
  "time"
  "golang.org/x/sys/windows/svc"
  "securetunnel/windows/internal/control"
+ "securetunnel/windows/internal/engine"
+ "strings"
  "securetunnel/windows/internal/guard"
  "securetunnel/windows/internal/lifecycle"
  "securetunnel/windows/internal/network"
@@ -64,7 +66,7 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
  runtime,e:=session.NewProtectedRuntime(ctx,session.RuntimeConfig{
   Binaries:c.Binaries,PlanRoot:c.PlanRoot,SessionRoot:c.SessionRoot,
   Health:network.HTTPSProbe{Server:c.HealthServer,ServerName:c.HealthName},
-  Mode:lifecycle.Strict,Timeout:15*time.Second,
+  Mode:c.killMode(),Timeout:15*time.Second,
  },g);if e!=nil{return true,22}
  // The strict scoped hold is established before recovery. Never adopt a
  // pre-crash native service as connected. Refuse ambiguous ownership.
@@ -72,17 +74,42 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
  e=session.RecoverNativeSessions(recoverCtx,c.SessionRoot,c.Binaries);endRecovery()
  if e!=nil{_ = runtime.Close();return true,28}
  factory.Store(runtime.Factory)
+ // Off is explicit and releases only this scoped hold after verified
+ // recovery. Never leave a hidden persistent rule in a disconnected Off
+ // session. Split routing in this mode is laboratory-only.
+ if c.killMode()==lifecycle.Off{if e=g.Release(ctx);e!=nil{_ = runtime.Close();return true,28}}
  // Do not share the session guard with bootstrap DNS. Only numeric
  // endpoints are allowed in this mode until combined DNS policy is ready.
  boot,e:=session.NewEndpointBootstrap(c.TunnelDNS,nil);if e!=nil{_ = runtime.Close();return true,23}
+ provisionHandler:=session.Provision(boot,runtime.Store.Store)
+ var allowedSplit *session.SplitPolicy
+ if c.SplitRoot!=""{
+  policy,e:=session.LoadProtectedSplitPolicy(c.SplitRoot)
+  // IncludeSelected's broad lexical complement cannot safely establish
+  // executable identity (short names, hardlinks, renamed binaries).
+  if e!=nil||policy.Mode!=engine.SplitBypassSelected{_ = runtime.Close();return true,29}
+  for _,p:=range policy.Paths{
+   if strings.EqualFold(p,scope){_ = runtime.Close();return true,29}
+   canonical,e:=filepath.EvalSymlinks(p)
+   if e!=nil||!strings.EqualFold(canonical,p){_ = runtime.Close();return true,29}
+   info,e:=os.Stat(p);if e!=nil||!info.Mode().IsRegular(){_ = runtime.Close();return true,29}
+  }
+  provisionHandler,e=session.ProvisionWithSplitPolicy(boot,runtime.Store.Store,policy);if e!=nil{_ = runtime.Close();return true,29}
+  allowedSplit=&policy
+ }
  l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}
  defer l.Close()
  provision,e:=control.Listen(control.ProvisionPipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}
  defer provision.Close()
+ lookup:=func(id string)(lifecycle.Profile,error){
+  p,e:=runtime.Store.LookupPlan(id);if e!=nil{return lifecycle.Profile{},e}
+  if !p.MatchesLabSplit(allowedSplit){return lifecycle.Profile{},errors.New("lab split policy unavailable")}
+  return p.Target(),nil
+ }
  count:=2
  done:=make(chan error,2)
- go func(){done<-control.RunIsolatedLabHost(ctx,l,s.userSID,runtime.Manager,runtime.Factory.Lookup,2*time.Second,2*time.Minute)}()
- go func(){done<-control.ServeProvision(ctx,provision,s.userSID,session.Provision(boot,runtime.Store.Store))}()
+ go func(){done<-control.RunIsolatedLabHost(ctx,l,s.userSID,runtime.Manager,lookup,2*time.Second,2*time.Minute)}()
+ go func(){done<-control.ServeProvision(ctx,provision,s.userSID,provisionHandler)}()
  running:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
  status<-running
  finish:=func(code uint32)(bool,uint32){

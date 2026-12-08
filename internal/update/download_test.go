@@ -45,5 +45,6 @@ func TestDownloadSignedCandidate(t *testing.T){
    b,e:=os.ReadFile(file);if e!=nil||string(b)!=string(data){t.Fatal("wrong bytes")}
   }
   if calls.Load()!=tc.wantCalls{t.Fatal("incorrect installer fetch count")}
+  files,e:=os.ReadDir(root);if e!=nil{t.Fatal(e)};for _,f:=range files{if f.Name()!=m.Filename{t.Fatal("partial staging file remained")}}
  })}
 }

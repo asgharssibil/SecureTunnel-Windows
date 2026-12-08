@@ -35,7 +35,7 @@ public partial class MainWindow : Window
     private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e)=>UpdateControls();
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async void ConnectClick(object sender,RoutedEventArgs e){
-        if(!CanOperate||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
+        if(!CanOperate||busy||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
         // Never initiate a connection until the selected profile has been
         // accepted by the authenticated service. Development status still
         // keeps Connect disabled until the production backend is qualified.
@@ -44,15 +44,19 @@ public partial class MainWindow : Window
         try{
             var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
             if(provision.Error!=null){CommandState.Text="Selected profile was not accepted by the service.";return;}
+            if(!CanOperate||serviceBusy){CommandState.Text="Service is no longer ready.";return;}
             await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
         }catch{CommandState.Text="Profile provisioning unavailable.";}
         finally{profilesBusy=false;UpdateControls();}
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
-        if(!CanOperate||serviceBusy)return;
+        if(!CanOperate||busy||serviceBusy||profilesBusy)return;
         await SendAsync("disconnect",null);
     }
-    private Task RefreshAsync()=>SendAsync("status",null);
+    // Do not let a timer status request occupy the command slot between
+    // provisioning and Connect. Await an already active refresh before
+    // starting provisioning; refresh is suppressed while it is active.
+    private Task RefreshAsync()=>profilesBusy?Task.CompletedTask:SendAsync("status",null);
     private async Task SendAsync(string operation,string? profileId){
         if(busy)return;
         busy=true;UpdateControls();
@@ -68,7 +72,7 @@ public partial class MainWindow : Window
             ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
             ProtectionState.Text=reply.LabMode?"LAB ONLY — global protection unverified":"Protection: "+reply.Protection;
             EngineState.Text=$"Engine: {(reply.Engine==""?"none":reply.Engine)} · Generation: {reply.Generation}";
-            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"Connection requires a qualified service.";
+            CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"Connection requires a qualified service.";
         }catch{
             canConnect=false;labAvailable=false;serviceBusy=false;serviceState="Unknown";EngineState.Text="Engine: unknown";
             ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
@@ -113,6 +117,21 @@ public partial class MainWindow : Window
             await ProfilesAsync("import",result.ToString());
         }catch{ProfilesStatus.Text="File cannot be imported.";}
     }
+    private async void ManualImportClick(object sender,RoutedEventArgs e){
+        if(profilesBusy)return;
+        var dialog=new Window{Title="Import profile",Owner=this,Width=580,Height=380,MinWidth=380,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var panel=new System.Windows.Controls.DockPanel{Margin=new Thickness(16)};
+        var note=new System.Windows.Controls.TextBlock{Text="Paste a share link or supported configuration. Contents may include credentials.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)};
+        System.Windows.Controls.DockPanel.SetDock(note,System.Windows.Controls.Dock.Top);panel.Children.Add(note);
+        var submit=new System.Windows.Controls.Button{Content="Import",Padding=new Thickness(12,6,12,6),Margin=new Thickness(0,12,0,0),IsDefault=false};
+        System.Windows.Controls.DockPanel.SetDock(submit,System.Windows.Controls.Dock.Bottom);panel.Children.Add(submit);
+        var entry=new System.Windows.Controls.TextBox{AcceptsReturn=true,AcceptsTab=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=System.Windows.Controls.ScrollBarVisibility.Auto,MaxLength=8_000_000};
+        panel.Children.Add(entry);dialog.Content=panel;
+        submit.Click+=(_,_)=>dialog.DialogResult=true;
+        var accepted=dialog.ShowDialog()==true;
+        var raw=accepted?entry.Text:"";entry.Clear();
+        if(accepted&&!string.IsNullOrWhiteSpace(raw))await ProfilesAsync("import",raw);
+    }
     private async void FetchClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;
         if(MessageBox.Show("VPN protection is not active. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
@@ -120,7 +139,8 @@ public partial class MainWindow : Window
         await ProfilesAsync("fetch",url);
     }
     private async void DeleteClick(object sender,RoutedEventArgs e){
-        if(profilesBusy||ProfilesList.SelectedItem is not ProfileItem p)return;
+        if(profilesBusy||busy||serviceBusy||ProfilesList.SelectedItem is not ProfileItem p)return;
+        if(labAvailable&&serviceState!="Disconnected"&&serviceState!="Guarded"){ProfilesStatus.Text="Disconnect the laboratory session before deleting a profile.";return;}
         if(MessageBox.Show("Delete selected saved profile?","Delete profile",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)await ProfilesAsync("delete",id:p.Id);
     }
 }

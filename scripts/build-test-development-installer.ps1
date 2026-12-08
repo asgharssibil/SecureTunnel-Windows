@@ -27,7 +27,12 @@ try {
     $reply = $task.Result | ConvertFrom-Json
     if ($reply.state -ne 'Disconnected' -or $reply.canConnect -ne $false -or $reply.protection -ne 'Not implemented') { throw 'Preview advertised a qualified connection' }
   } finally { $pipe.Dispose() }
-  Write-Output 'Preview EXE installed actual SCM status service: PASS'
+  # A second setup must refuse overwrite before modifying the service.
+  $before = (Get-FileHash -LiteralPath (Join-Path $root 'SecureTunnel.Service.exe') -Algorithm SHA256).Hash
+  $again = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-') -PassThru -Wait
+  if ($again.ExitCode -eq 0) { throw 'Preview unexpectedly accepted in-place overwrite' }
+  if ((Get-FileHash -LiteralPath (Join-Path $root 'SecureTunnel.Service.exe') -Algorithm SHA256).Hash -ne $before) { throw 'Existing service file changed' }
+  Write-Output 'Preview EXE installed actual SCM status service and refused overwrite: PASS'
 } finally {
   $uninstaller = Join-Path $root 'unins000.exe'
   if (!(Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller absent' }

@@ -81,7 +81,12 @@ func(d *Dispatcher) Dispatch(req Request)Response{
  // queued reconnect after a disconnect. The pipe response is immediate.
  d.busy=true;d.lastError=""
  d.pending<-c
- return d.statusLocked()
+ // An accepted command is not a rejection just because the previous
+ // session failed. Preserve the previous error in subsequent status
+ // queries until the lifecycle operation actually changes state.
+ accepted:=d.statusLocked()
+ accepted.ErrorCode=""
+ return accepted
 }
 func(d *Dispatcher) run(){
  defer close(d.done)

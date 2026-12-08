@@ -86,8 +86,8 @@ func TestNativeSessionFactory(t *testing.T){
   t.Helper()
   for{
    v:=request("status","")
-   if v.ErrorCode!=""{t.Fatal("native IPC command failed",v.ErrorCode)}
    if !v.Busy&&v.Generation>=gen{
+    if v.ErrorCode!=""{t.Fatal("native IPC command failed",v.ErrorCode)}
     if v.State!=string(state)||v.CanConnect||v.Protection!="Unverified"{t.Fatal("unexpected scoped IPC status",v)}
     return
    }
@@ -108,7 +108,10 @@ func TestNativeSessionFactory(t *testing.T){
  if e=g.Release(ctx);e!=nil{t.Fatal(e)}
  for{
   v:=request("status","")
-  if !v.Busy&&v.State==string(lifecycle.Guarded)&&v.Generation>4{break}
+  if !v.Busy&&v.State==string(lifecycle.Guarded)&&v.Generation>4{
+   if v.ErrorCode!="GUARD_POLICY_LOST"{t.Fatal("missing recovery diagnostic",v)}
+   break
+  }
   select{case <-ctx.Done():t.Fatal("automatic protection recovery timeout");case <-time.After(100*time.Millisecond):}
  }
  if m.Status().ErrorCode!="GUARD_POLICY_LOST"{t.Fatal(m.Status())}

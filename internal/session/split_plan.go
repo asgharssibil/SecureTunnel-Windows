@@ -19,3 +19,13 @@ func CompileSplitPlan(id,protocol,raw string,resolved,dns netip.Addr,kill lifecy
 func(p Plan)SplitMode()engine.SplitMode{
  if p.splitMode==""{return engine.SplitDisabled};return p.splitMode
 }
+
+// MatchesLabSplit refuses stale, unapproved or broad-complement split
+// plans from the persistent registry. Full tunnel is always acceptable;
+// a configured ID must not silently fall back to full tunnel either.
+func(p Plan)MatchesLabSplit(policy *SplitPolicy)bool{
+ if p.SplitMode()==engine.SplitDisabled{return policy==nil||policy.ProfileID!=p.target.ID}
+ if policy==nil||p.target.ID!=policy.ProfileID||p.SplitMode()!=engine.SplitBypassSelected||policy.Mode!=engine.SplitBypassSelected{return false}
+ b,e:=json.Marshal(policy.Paths)
+ return e==nil&&p.splitPaths==string(b)
+}
