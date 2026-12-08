@@ -24,7 +24,10 @@ single-file installer. Version 0.2.0.
 
 * **No system-wide kill switch.** The WFP guard covers the service process
   only. If the tunnel drops, nothing blocks your traffic. The application says
-  so in its window; do not treat this build as leak protection.
+  so in its window; do not treat this build as leak protection. The candidate
+  exists and is deliberately disabled: [docs/KILL_SWITCH_QUALIFICATION.md](docs/KILL_SWITCH_QUALIFICATION.md)
+  lists the three defects that must be fixed and the VM procedure that has to
+  pass first.
 * No DNS leak test suite, no public IP or WebRTC diagnostics.
 * No automatic updates and no code signature. Windows SmartScreen will warn.
 * All three engines are bundled: sing-box 1.14.8, the signed WireGuard for

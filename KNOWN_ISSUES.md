@@ -10,6 +10,13 @@
 * No system-wide kill switch. The WFP guard remains executable-scoped, so it
   covers the service process only. `Protection: Scoped` is reported and the
   desktop says "Kill switch: not enabled in this build".
+* The global candidate has three known defects that must be fixed and then
+  verified in an isolated VM before it can ship: ICMP is blocked everywhere
+  including inside the tunnel (path-MTU discovery breaks), loopback traffic is
+  blocked (local services stop), and inbound is blocked except the tunnel so
+  DHCP replies are dropped. See `docs/KILL_SWITCH_QUALIFICATION.md` for the
+  analysis and the exact procedure; `scripts/qualify-global-guard.ps1` runs it
+  inside a disposable guest.
 * AmneziaWG: the DLL is now bundled and the service supports it, but no live
   AWG peer has been connected from this build, so the AWG path is compiled and
   packaged rather than field-verified.
