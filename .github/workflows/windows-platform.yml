@@ -126,3 +126,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native session test compile failed' }
           & .\SecureTunnel.Session.Tests.exe '-test.v' '-test.count=1' '-test.timeout=2m' '-test.run=^TestNativeScopedDNSBootstrap$'
           if ($LASTEXITCODE -ne 0) { throw 'Scoped native DNS bootstrap failed' }
+
+      - name: Exercise offline exact-key scoped WFP uninstall recovery
+        shell: pwsh
+        run: |
+          go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
+          if ($LASTEXITCODE -ne 0) { throw 'service build failed' }
+          ./scripts/test-scm-scoped-cleanup.ps1

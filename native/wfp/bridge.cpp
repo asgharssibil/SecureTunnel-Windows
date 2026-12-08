@@ -55,3 +55,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedV2(
 extern "C" __declspec(dllexport) DWORD WINAPI STRemoveScopedV2(const st::DualTunnelKeys* k){
  return k?st::RemoveDualTunnelPolicy(*k):ERROR_INVALID_PARAMETER;
 }
+
+extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedAbsentV2(const st::DualTunnelKeys* k){
+ return k?st::VerifyDualPolicyAbsent(*k):ERROR_INVALID_PARAMETER;
+}

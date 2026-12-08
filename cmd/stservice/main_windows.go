@@ -102,6 +102,12 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
  }}
 }
 func main(){
+ // Offline exact-key cleanup, after service unregistration. Never expose
+ // this operation on the user pipe; retain the journal for recovery.
+ if len(os.Args)==5&&os.Args[1]=="--remove-scoped-policy"{
+  if e:=removeScopedPolicy(os.Args[2],os.Args[3],os.Args[4]);e!=nil{os.Exit(2)}
+  return
+ }
  // The root initializer is create-only and requires administrator access.
  // Never invoke it from the GUI or use paths received through IPC.
  if len(os.Args)==3&&os.Args[1]=="--init-provision-root"{

@@ -30,7 +30,20 @@ func TestNativeDualGuard(t *testing.T){
  if !tryTCP()||!tryUDP(2){t.Fatal("dual endpoint not permitted")}
  recovered,e:=RecoverDualScoped(ctx,dll,digest,scope,path,ep,tun);if e!=nil{t.Fatal(e)}
  if tryTCP()||tryUDP(3){t.Fatal("recovery kept endpoint open")}
- if e=recovered.Release(ctx);e!=nil{t.Fatal(e)}
- if !tryTCP()||!tryUDP(4){t.Fatal("release failed")}
+ if e=recovered.VerifyAbsent(ctx);e==nil{t.Fatal("installed hold reported absent")}
+ // Cleanup one journal must not remove another independently owned policy.
+ otherKeys,e:=NewDualKeys();if e!=nil{t.Fatal(e)}
+ other,e:=NewDualScoped(dll,digest,scope,otherKeys,ep,tun);if e!=nil{t.Fatal(e)}
+ defer other.Release(ctx)
+ if e=other.Hold(ctx,lifecycle.Profile{});e!=nil{t.Fatal(e)}
+ if e=RemoveJournaledDualScoped(ctx,dll,digest,scope,path);e!=nil{t.Fatal(e)}
+ if e=recovered.VerifyAbsent(ctx);e!=nil{t.Fatal(e)}
+ if e=other.VerifyAbsent(ctx);e==nil{t.Fatal("unrelated journal removed")}
+ if tryTCP()||tryUDP(4){t.Fatal("unrelated hold lost")}
+ if e=other.Release(ctx);e!=nil{t.Fatal(e)}
+ if e=RemoveJournaledDualScoped(ctx,dll,digest,scope,path);e!=nil{t.Fatal("idempotent cleanup failed",e)}
+ if !tryTCP()||!tryUDP(5){t.Fatal("release failed")}
+ if _,e=os.Stat(path);e!=nil{t.Fatal("recovery journal removed")}
+ t.Log("Exact journal cleanup, independent absence readback, unrelated hold and idempotent retry verified")
 }
 func mustInterfaces(t *testing.T)[]net.Interface{t.Helper();v,e:=net.Interfaces();if e!=nil{t.Fatal(e)};return v}

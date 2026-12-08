@@ -26,7 +26,7 @@ type DualScoped struct{
  keys DualKeys
  scope *uint16
  scopePath string
- apply,verify,remove uintptr
+ apply,verify,remove,absent uintptr
  endpoints ResolveDualEndpoint
  tunnel ResolveTunnel
  mu sync.Mutex
@@ -60,8 +60,9 @@ func NewDualScoped(path,digest,scope string,keys DualKeys,ep ResolveDualEndpoint
  apply,e:=get("STApplyScopedV2");if e!=nil{return nil,e}
  verify,e:=get("STVerifyScopedV2");if e!=nil{return nil,e}
  remove,e:=get("STRemoveScopedV2");if e!=nil{return nil,e}
+ absent,e:=get("STVerifyScopedAbsentV2");if e!=nil{return nil,e}
  // Leave the DLL resident for this process. No concurrent unload is allowed.
- return &DualScoped{keys:keys,scope:name,scopePath:scope,apply:apply,verify:verify,remove:remove,endpoints:ep,tunnel:tun},nil
+ return &DualScoped{keys:keys,scope:name,scopePath:scope,apply:apply,verify:verify,remove:remove,absent:absent,endpoints:ep,tunnel:tun},nil
 }
 func(g *DualScoped)call(proc uintptr,ep *DualEndpoint,tunnel *Identity)error{
  var ip *uint16;var port,protocol uintptr;var physical *Identity
@@ -123,9 +124,22 @@ func(g *DualScoped)Release(ctx context.Context)error{
  if e:=ctx.Err();e!=nil{return e}
  v,_,_:=syscall.SyscallN(g.remove,uintptr(unsafe.Pointer(&g.keys)));runtime.KeepAlive(g)
  if v!=0{return fmt.Errorf("native WFP release failed (0x%08x)",uint32(v))}
+ if e:=g.verifyAbsentLocked();e!=nil{return e}
  g.committed=lifecycle.Profile{};g.committedEndpoint=nil;g.committedTunnel=nil
  return nil
 }
 
 var _ lifecycle.Guard=(*DualScoped)(nil)
 var _ lifecycle.GuardVerifier=(*DualScoped)(nil)
+
+func(g *DualScoped)verifyAbsentLocked()error{
+ v,_,_:=syscall.SyscallN(g.absent,uintptr(unsafe.Pointer(&g.keys)));runtime.KeepAlive(g)
+ if v!=0{return fmt.Errorf("native WFP absence unverified (0x%08x)",uint32(v))}
+ return nil
+}
+// VerifyAbsent checks all nine owned identifiers without modifying WFP.
+func(g *DualScoped)VerifyAbsent(ctx context.Context)error{
+ g.mu.Lock();defer g.mu.Unlock()
+ if e:=ctx.Err();e!=nil{return e}
+ return g.verifyAbsentLocked()
+}

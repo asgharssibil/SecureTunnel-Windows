@@ -24,3 +24,16 @@ func RecoverDualScoped(ctx context.Context,dll,digest,scope,path string,ep Resol
  g,e:=NewDualScoped(dll,digest,scope,k,ep,tun);if e!=nil{return nil,e}
  if e=g.Hold(ctx,lifecycle.Profile{});e!=nil{return nil,e};return g,nil
 }
+
+// RemoveJournaledDualScoped is an offline administrative recovery helper.
+// Caller must establish exclusive service ownership/no active service,
+// pin the protected DLL and journal roots, and supply the original scope.
+// Never create new keys, apply a hold, or delete the recovery journal here.
+func RemoveJournaledDualScoped(ctx context.Context,dll,digest,scope,path string)error{
+ k,e:=ReadDualJournal(path,scope);if e!=nil{return e}
+ g,e:=NewDualScoped(dll,digest,scope,k,
+  func(context.Context,lifecycle.Profile)(*DualEndpoint,error){return nil,errors.New("offline cleanup")},
+  func(context.Context,lifecycle.Profile)(Identity,error){return Identity{},errors.New("offline cleanup")})
+ if e!=nil{return e}
+ return g.Release(ctx)
+}
