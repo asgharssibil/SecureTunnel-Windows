@@ -1,5 +1,32 @@
 # Test report
 
+## 2026-12-08 — claude/production-service-and-installer
+
+Local, Windows 11 x64, this workstation (not CI):
+
+| Check | Result |
+| --- | --- |
+| `go vet ./...` (GOOS=windows and GOOS=linux) | PASS |
+| `go test ./...` | PASS for control, engine, guard, lifecycle, network, profile, service, storage, subscription, update, vault. `internal/session` and `internal/staging`: 5 protected-root tests FAIL with `Access is denied` — this shell is not elevated; the same 5 fail identically on unmodified `3b8a879`. |
+| sing-box 1.14.8 `check` on compiled vless/vmess/trojan/ss/hysteria2/tuic | PASS, 6/6 |
+| `go test ./internal/engine -run Upstream` against that binary | PASS, including `TestUpstreamEncryptedTraffic` |
+| Native WFP library and `policy-test.cpp` compile (MSVC 14.51) | PASS |
+| `WfpPolicyTest.exe` at runtime | FAIL, ERROR_ACCESS_DENIED — not elevated; not a code result |
+| Desktop build, launch, UI tree, rendered screenshots | PASS (three tabs, dark theme, empty state) |
+| Installer build, `testzip`, embedded manifest `requireAdministrator` | PASS |
+| `WinVerifyTrust` publisher check | PASS: signed WireGuard engine accepted, wrong publisher rejected, unsigned file rejected |
+| AmneziaWG DLL build from pinned `e90531d` with `patch-awg-core.py` | PASS; `WireGuardTunnelService` exported; upstream `device` tests PASS |
+| Wintun 0.14.1 archive SHA-256 and Authenticode | PASS (pinned hash and valid WireGuard LLC signature) |
+| Install, service start, connect, uninstall on a real machine | NOT RUN — no elevated session available to this agent |
+
+CI for this branch (GitHub Actions, `asgharssibil/SecureTunnel-Windows`):
+
+* `6fd94a3` — Core tests: PASS (both legs), Windows platform integration: PASS.
+* `6fd94a3` — Upstream engine integration: FAIL in the `amnezia` job at
+  "Build actual x64 embedded AmneziaWG DLL". The same job passed on `84fda89`
+  with an identical AWG build recipe, so this is under investigation and is
+  not yet explained.
+
 Verified 401a6f26634112184556fa1937c819ea28179dfd: all three CI workflows passed. Run 47206812962: original patched AWG peer transfer test passed five times; sing-box encrypted transfer passed; actual AWG SCM startup/route/stop passed; named WireGuard DPAPI passed; native three-engine scoped route switching passed seven transitions in 26.94 seconds, using official signed WireGuard and actual native AWG/sing-box interfaces. These tests are separate from global network protection or remote VPN qualification.
 
 New scoped native WFP DLL bridge and Go lifecycle guard implement block-before-start, readback, commit, stale generation rejection and rehold on failure. New test drives the actual WFP DLL with a synthetic engine on the Go test executable's loopback scope. This is a scoped network enforcement test, not yet integrated with the three real motors. CI pending.
