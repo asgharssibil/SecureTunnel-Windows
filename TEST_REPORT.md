@@ -23,9 +23,13 @@ CI for this branch (GitHub Actions, `asgharssibil/SecureTunnel-Windows`):
 
 * `6fd94a3` — Core tests: PASS (both legs), Windows platform integration: PASS.
 * `6fd94a3` — Upstream engine integration: FAIL in the `amnezia` job at
-  "Build actual x64 embedded AmneziaWG DLL". The same job passed on `84fda89`
-  with an identical AWG build recipe, so this is under investigation and is
-  not yet explained.
+  "Build actual x64 embedded AmneziaWG DLL", with an identical AWG build
+  recipe that had passed on `84fda89`. Re-running the same commit's workflow
+  on `e9f6e70` (documentation only) passed, so the failure was transient and
+  its exact cause was never captured — treat that one run as unexplained.
+* `e9f6e70` — all three workflows PASS: Core tests (both legs), Windows
+  platform integration, Upstream engine integration (sing-box, amnezia and
+  awg-peer jobs).
 
 Verified 401a6f26634112184556fa1937c819ea28179dfd: all three CI workflows passed. Run 47206812962: original patched AWG peer transfer test passed five times; sing-box encrypted transfer passed; actual AWG SCM startup/route/stop passed; named WireGuard DPAPI passed; native three-engine scoped route switching passed seven transitions in 26.94 seconds, using official signed WireGuard and actual native AWG/sing-box interfaces. These tests are separate from global network protection or remote VPN qualification.
 
