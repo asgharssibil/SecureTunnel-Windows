@@ -85,7 +85,12 @@ internal static class WinTrust
 #pragma warning disable SYSLIB0057
             using var certificate = X509Certificate.CreateFromSignedFile(path);
 #pragma warning restore SYSLIB0057
-            return certificate.Subject.Contains(expectedSubject, StringComparison.OrdinalIgnoreCase);
+            // Require the certificate's own common name, not a substring
+            // anywhere in the subject: "CN=WireGuard LLC, O=..." starts with
+            // it, a certificate that merely mentions the name elsewhere does
+            // not.
+            return certificate.Subject.StartsWith("CN=" + expectedSubject + ",", StringComparison.OrdinalIgnoreCase)
+                || certificate.Subject.Equals("CN=" + expectedSubject, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {

@@ -123,19 +123,66 @@ func (c Config) validate() error {
 	return nil
 }
 
-// ParseConfig decodes exactly one bounded JSON document. Unknown fields are
-// rejected so an older service can never silently ignore a newer security
-// setting written by a newer installer.
-func ParseConfig(b []byte) (Config, error) {
+// decodeStrict reads exactly one bounded JSON document and rejects unknown
+// fields, so an older service can never silently ignore a newer security
+// setting written by a newer installer. It performs no platform-dependent
+// validation, which keeps the JSON contract testable on any OS.
+func decodeStrict(b []byte) (Config, error) {
 	var c Config
 	bad := errors.New("invalid service configuration")
 	if len(b) == 0 || len(b) > 64*1024 {
 		return c, bad
 	}
+	if dup, e := duplicateTopLevelKey(b); e != nil || dup {
+		return Config{}, bad
+	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF {
 		return Config{}, bad
+	}
+	return c, nil
+}
+
+// duplicateTopLevelKey rejects an object that names the same setting twice.
+// encoding/json silently keeps the last value, which would let a document that
+// appears to set one tunnelDns value actually set another.
+func duplicateTopLevelKey(b []byte) (bool, error) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	tok, e := d.Token()
+	if e != nil {
+		return false, e
+	}
+	if tok != json.Delim('{') {
+		return false, errors.New("not a JSON object")
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		key, e := d.Token()
+		if e != nil {
+			return false, e
+		}
+		name, ok := key.(string)
+		if !ok {
+			return false, errors.New("invalid key")
+		}
+		if seen[name] {
+			return true, nil
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if e = d.Decode(&value); e != nil {
+			return false, e
+		}
+	}
+	return false, nil
+}
+
+// ParseConfig decodes the installer document and applies the Windows rules.
+func ParseConfig(b []byte) (Config, error) {
+	c, e := decodeStrict(b)
+	if e != nil {
+		return Config{}, e
 	}
 	if e := c.validate(); e != nil {
 		return Config{}, e

@@ -61,6 +61,13 @@ public partial class MainWindow : Window
         {
             if (uninstall)
             {
+                if (MessageBox.Show(this,
+                        "Remove SecureTunnel and delete its saved profiles?\n\nThis cannot be undone.",
+                        "SecureTunnel setup", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                        MessageBoxResult.No) != MessageBoxResult.Yes)
+                {
+                    return;
+                }
                 await Task.Run(() => Installer.Uninstall(reporter));
                 Status.Text = "SecureTunnel was removed.";
                 MessageBox.Show(this, "SecureTunnel was removed.", "SecureTunnel setup",

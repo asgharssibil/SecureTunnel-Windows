@@ -13,7 +13,10 @@
 * AmneziaWG: the DLL is now bundled and the service supports it, but no live
   AWG peer has been connected from this build, so the AWG path is compiled and
   packaged rather than field-verified.
-* The installer is unsigned; SmartScreen warns. There is no updater.
+* The installer is unsigned; SmartScreen warns. There is no updater. It also
+  cannot verify its own Authenticode signature, so the pinned payload hashes
+  protect against corruption and a swapped archive, not against a rebuilt
+  installer from another source.
 * `internal/session` and `internal/staging` protected-root tests need an
   administrator prompt.
 

@@ -28,6 +28,16 @@
 - `SecureTunnelSetup.exe --silent [--log <path>]` for unattended deployment.
 - A contract test parses the exact JSON document the setup program writes, so
   a field-name drift between C# and Go fails in CI instead of at install time.
+- Installer hardening after an independent review: the payload is pinned by
+  SHA-256 per entry (`scripts/make-payload.py` writes `PayloadHashes.g.cs`) and
+  setup refuses any entry that is not pinned or does not match; the program
+  directory gets an explicit owner and DACL with read/execute but no write for
+  users; setup refuses to touch an existing installation; it waits for the
+  service to reach Running; `--silent` writes its log atomically (a planted
+  link is replaced, never written through), reports failure through the exit
+  code and deletes a stale result first; `--silent --uninstall` requires
+  `--confirm`; `--user <SID>` binds the service to the intended account;
+  uninstall only stops processes running from the install directory.
 - `BUILD.md` documents the exact local build.
 
 ## Unreleased

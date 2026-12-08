@@ -28,7 +28,7 @@ cl /nologo /EHsc /W4 /LD /Fe:build\wfp\SecureTunnelWfp.dll ^
 ```cmd
 go build -trimpath -ldflags "-s -w"                -o publish\SecureTunnel.Service.exe  .\cmd\stservice
 go build -trimpath -ldflags "-s -w -H=windowsgui"  -o publish\SecureTunnel.Profiles.exe .\cmd\stprofiles
-go build -trimpath -ldflags "-s -w"                -o publish\SecureTunnel.AwgWorker.exe .\cmd\stawg
+go build -trimpath -ldflags "-s -w"                -o publish\payload\engines\SecureTunnel.AwgWorker.exe .\cmd\stawg
 ```
 
 ## 2b. AmneziaWG embedded engine
@@ -70,7 +70,6 @@ publish\payload\
   SecureTunnel.Desktop.exe
   SecureTunnel.Profiles.exe
   SecureTunnel.Service.exe
-  SecureTunnel.AwgWorker.exe
   SecureTunnelWfp.dll
   engines\sing-box.exe
   engines\sing-box.LICENSE
@@ -82,7 +81,15 @@ publish\payload\
   engines\wintun.dll
 ```
 
-Zip it into `installer\setup\payload.zip`, then:
+Then let the packaging script build the archive and pin every entry by
+SHA-256 into `installer\setup\PayloadHashes.g.cs` (the setup program refuses
+any entry that is not pinned):
+
+```cmd
+python -I scripts\make-payload.py publish\payload installer\setup\payload.zip installer\setup\PayloadHashes.g.cs
+```
+
+Finally:
 
 ```cmd
 dotnet publish installer\setup\SecureTunnelSetup.csproj -c Release -r win-x64 ^

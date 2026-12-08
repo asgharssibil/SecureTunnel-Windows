@@ -22,6 +22,10 @@ internal static class Installer
     // Exact owner + protected DACL the Go service re-validates on every open.
     private const string RootSddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     private const string ConfigSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    // Read and execute for ordinary users so the desktop application still
+    // runs, but no write rights beside the binaries.
+    private const string ProgramSddl =
+        "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)";
 
     internal static string InstallDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), ProgramDirName);
@@ -36,11 +40,21 @@ internal static class Installer
 
     internal static void Install(IProgress<string> progress, string? userSid)
     {
+        // Refuse before touching anything: a half-applied install leaves a
+        // service that cannot read its own configuration.
+        if (Service.IsRegistered(ServiceName))
+            throw new InvalidOperationException(
+                "SecureTunnel is already installed. Run SecureTunnelSetup.exe --uninstall --confirm first.");
+
         progress.Report("Preparing installation directory…");
         Directory.CreateDirectory(InstallDir);
+        // A SYSTEM worker loads DLLs from this directory, so users must be
+        // able to run the application but never to write beside it.
+        Native.Acl.Apply(InstallDir, ProgramSddl);
 
         progress.Report("Extracting application files…");
         ExtractPayload(InstallDir);
+        Native.Acl.Apply(Path.Combine(InstallDir, "engines"), ProgramSddl);
 
         progress.Report("Creating protected data directories…");
         Directory.CreateDirectory(DataDir);
@@ -116,13 +130,67 @@ internal static class Installer
         Service.Uninstall(ServiceName);
 
         progress.Report("Removing application files…");
+        // Only stop the copy we installed. A process that merely shares the
+        // name but runs from elsewhere is not ours to kill.
+        var root = Path.GetFullPath(InstallDir) + Path.DirectorySeparatorChar;
         foreach (var process in System.Diagnostics.Process.GetProcessesByName("SecureTunnel.Desktop"))
         {
-            try { process.Kill(entireProcessTree: true); process.WaitForExit(5000); } catch { }
+            try
+            {
+                var path = process.MainModule?.FileName;
+                if (path is null || !Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(5000);
+            }
+            catch { }
         }
         Shortcut.Remove();
         TryDeleteTree(InstallDir);
         TryDeleteTree(DataDir);
+    }
+
+    /// <summary>
+    /// Checks every embedded payload entry against the pinned manifest and
+    /// reports each result. No file is written and no privilege is required.
+    /// </summary>
+    internal static int VerifyPayload(TextWriter output)
+    {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")
+            ?? throw new InvalidOperationException("Installer payload is missing.");
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+        var failures = 0;
+        var seen = 0;
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.FullName.EndsWith('/')) continue;
+            seen++;
+            if (!PayloadHashes.Sha256.TryGetValue(entry.FullName.Replace('\\', '/'), out var expected))
+            {
+                output.WriteLine($"UNPINNED  {entry.FullName}");
+                failures++;
+                continue;
+            }
+            using var content = entry.Open();
+            var actual = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+            if (!string.Equals(actual, expected, StringComparison.Ordinal))
+            {
+                output.WriteLine($"MISMATCH  {entry.FullName}");
+                failures++;
+                continue;
+            }
+            output.WriteLine($"OK        {entry.FullName}");
+        }
+        foreach (var name in PayloadHashes.Sha256.Keys)
+        {
+            if (!zip.Entries.Any(x => x.FullName.Replace('\\', '/') == name))
+            {
+                output.WriteLine($"MISSING   {name}");
+                failures++;
+            }
+        }
+        output.WriteLine($"entries={seen} failures={failures}");
+        return failures;
     }
 
     private static void TryDeleteTree(string path)
@@ -145,6 +213,16 @@ internal static class Installer
             var destination = Path.GetFullPath(Path.Combine(target, entry.FullName));
             if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Installer payload contains an unsafe path.");
+            if (!PayloadHashes.Sha256.TryGetValue(entry.FullName.Replace('\\', '/'), out var expected))
+                throw new InvalidOperationException(
+                    $"Installer payload entry is not pinned: {entry.FullName}");
+            using (var content = entry.Open())
+            {
+                var actual = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+                if (!string.Equals(actual, expected, StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"Installer payload entry failed its pinned hash: {entry.FullName}");
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             entry.ExtractToFile(destination, overwrite: true);
         }
