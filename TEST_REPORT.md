@@ -1,5 +1,32 @@
 # Test report
 
+## 2026-12-08 — installer hardening (49deb1d)
+
+An independent four-questions review of `3c78883` found real defects in the
+unattended install path. Fixed and verified in this session:
+
+| Defect | Fix | How it was checked |
+| --- | --- | --- |
+| `--log` could be written through a planted symlink by the elevated setup | atomic write to a new file + move over the target; stale result deleted first | code review; not executed (needs elevation) |
+| log-write failure swallowed, always exit 0 | non-zero exit code on failure | code review |
+| payload not pinned; setup hashed the bytes it installed | `scripts/make-payload.py` writes `PayloadHashes.g.cs`; setup refuses unpinned or mismatched entries | independent Python cross-check of all 13 entries: `problems=0` |
+| program directory had no owner/DACL though SYSTEM loads DLLs from it | explicit protected DACL, read+execute for users, no write | code review |
+| second `--silent` run broke an existing install | setup refuses before touching anything when the service is registered | code review |
+| signer matched a substring of the certificate subject | requires the certificate's own CN | `WinTrust` harness: signed accepted, wrong publisher rejected, unsigned rejected |
+| silent uninstall was destructive without confirmation | `--confirm` required; interactive path asks; only processes under the install directory are stopped | code review |
+| unattended install bound the service to the elevating account | `--user <SID>`, validated | code review |
+| `cmd/stawg` compared directories case-sensitively | case-insensitive cleaned comparison | build + smoke: exit 2 with no args and with a bad path |
+| Linux CI lost the JSON contract tests | decoder split from Windows validation; OS-independent tests restored | `go test ./internal/service` on Windows and `GOOS=linux go build/vet` |
+| contract test could not detect a rename | `TestInstallerConfigFieldParity` parses `Installer.cs` | renamed `amneziaDll` → test failed; reverted → passed |
+| `BUILD.md` produced an uninstallable payload | worker built to `payload\engines\`; packaging step documented | read back the file |
+
+Not executed, and still open: every step that needs an elevated session —
+install, service start, connect, uninstall, and `--verify-payload` (the
+manifest forces elevation, so even the read-only check cannot run unelevated).
+
+CI on `49deb1d`: Core tests (both legs), Windows platform integration and
+Upstream engine integration all PASS.
+
 ## 2026-12-08 — claude/production-service-and-installer
 
 Local, Windows 11 x64, this workstation (not CI):
