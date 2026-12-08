@@ -1,3 +1,8 @@
+//go:build windows
+
+// The service configuration is a Windows artifact: its path rules
+// use Windows semantics, so these tests run on the Windows CI leg.
+
 package service
 
 import (
