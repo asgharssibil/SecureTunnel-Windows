@@ -153,6 +153,13 @@ jobs:
           $env:ST_TEST_WFP_DLL = (Resolve-Path .\SecureTunnel.Wfp.dll).Path
           go test -mod=readonly -v -count=1 -timeout=8m -run '^TestNativeSessionFactory$' ./internal/session
           if ($LASTEXITCODE -ne 0) { throw 'Native session factory failed' }
+      - name: Recover actual orphaned native services and protected staging
+        shell: pwsh
+        run: |
+          $env:ST_TEST_AWG_HOST = (Resolve-Path .\SecureTunnel.AWG.exe).Path
+          $env:ST_TEST_AWG_DLL = (Resolve-Path .\tunnel.dll).Path
+          go test -mod=readonly -v -count=1 -timeout=4m -run '^TestNativeOrphanRecovery$' ./internal/session
+          if ($LASTEXITCODE -ne 0) { throw 'Native orphan recovery failed' }
       - name: Assemble self-contained Windows development bundle
         shell: pwsh
         run: ./scripts/build-dev-bundle.ps1

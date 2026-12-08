@@ -66,6 +66,11 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
   Health:network.HTTPSProbe{Server:c.HealthServer,ServerName:c.HealthName},
   Mode:lifecycle.Strict,Timeout:15*time.Second,
  },g);if e!=nil{return true,22}
+ // The strict scoped hold is established before recovery. Never adopt a
+ // pre-crash native service as connected. Refuse ambiguous ownership.
+ recoverCtx,endRecovery:=context.WithTimeout(ctx,25*time.Second)
+ e=session.RecoverNativeSessions(recoverCtx,c.SessionRoot,c.Binaries);endRecovery()
+ if e!=nil{_ = runtime.Close();return true,28}
  factory.Store(runtime.Factory)
  // Do not share the session guard with bootstrap DNS. Only numeric
  // endpoints are allowed in this mode until combined DNS policy is ready.
