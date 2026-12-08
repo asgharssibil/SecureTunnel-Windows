@@ -27,9 +27,10 @@ single-file installer. Version 0.2.0.
   so in its window; do not treat this build as leak protection.
 * No DNS leak test suite, no public IP or WebRTC diagnostics.
 * No automatic updates and no code signature. Windows SmartScreen will warn.
-* AmneziaWG is compiled and supported by the service, but no AmneziaWG DLL is
-  bundled in this build, so AmneziaWG profiles are rejected at connect time.
-  sing-box and WireGuard profiles work with the bundled engines.
+* All three engines are bundled: sing-box 1.14.8, the signed WireGuard for
+  Windows 1.1.1 client, and an AmneziaWG embedded DLL built from pinned
+  upstream `e90531d` with the reproducible S4 padding correction, together with
+  the signed Wintun 0.14.1 driver.
 
 ## Build
 

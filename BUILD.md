@@ -31,6 +31,28 @@ go build -trimpath -ldflags "-s -w -H=windowsgui"  -o publish\SecureTunnel.Profi
 go build -trimpath -ldflags "-s -w"                -o publish\SecureTunnel.AwgWorker.exe .\cmd\stawg
 ```
 
+## 2b. AmneziaWG embedded engine
+
+Requires a C compiler for cgo. A portable mingw-w64 works; no MSVC install of
+Go toolchain changes is needed.
+
+```cmd
+git init upstream-amnezia && cd upstream-amnezia
+git remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
+git fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
+git checkout --detach FETCH_HEAD && cd ..
+python -I scripts\patch-awg-core.py upstream-amnezia
+cd upstream-amnezia
+set CGO_ENABLED=1&& set GOOS=windows&& set GOARCH=amd64
+go build -mod=readonly -trimpath -buildmode=c-shared -o ..\publish\payload\engines\tunnel.dll .
+cd ..
+```
+
+Wintun 0.14.1 comes from `https://www.wintun.net/builds/wintun-0.14.1.zip`
+(SHA-256 `07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`);
+copy `wintun/bin/amd64/wintun.dll` into `engines\`. The setup program refuses
+to install an engine whose Authenticode signature does not verify.
+
 ## 3. Desktop application
 
 ```cmd
@@ -52,6 +74,12 @@ publish\payload\
   SecureTunnelWfp.dll
   engines\sing-box.exe
   engines\sing-box.LICENSE
+  engines\wireguard.exe
+  engines\wg.exe
+  engines\WireGuard.COPYING.GPLv2.txt
+  engines\SecureTunnel.AwgWorker.exe
+  engines\tunnel.dll
+  engines\wintun.dll
 ```
 
 Zip it into `installer\setup\payload.zip`, then:

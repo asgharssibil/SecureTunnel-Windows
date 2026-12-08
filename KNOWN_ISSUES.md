@@ -10,8 +10,9 @@
 * No system-wide kill switch. The WFP guard remains executable-scoped, so it
   covers the service process only. `Protection: Scoped` is reported and the
   desktop says "Kill switch: not enabled in this build".
-* AmneziaWG: the service supports it, no DLL is bundled, profiles are rejected
-  at connect time.
+* AmneziaWG: the DLL is now bundled and the service supports it, but no live
+  AWG peer has been connected from this build, so the AWG path is compiled and
+  packaged rather than field-verified.
 * The installer is unsigned; SmartScreen warns. There is no updater.
 * `internal/session` and `internal/staging` protected-root tests need an
   administrator prompt.

@@ -56,9 +56,18 @@ internal static class Installer
         var wfp = Path.Combine(InstallDir, "SecureTunnelWfp.dll");
         var singBox = Path.Combine(InstallDir, "engines", "sing-box.exe");
         var wireGuard = Path.Combine(InstallDir, "engines", "wireguard.exe");
+        var awgHost = Path.Combine(InstallDir, "engines", "SecureTunnel.AwgWorker.exe");
+        var awgDll = Path.Combine(InstallDir, "engines", "tunnel.dll");
+        var wintun = Path.Combine(InstallDir, "engines", "wintun.dll");
         if (!File.Exists(wfp)) throw new InvalidOperationException("Missing native policy library.");
         if (!File.Exists(singBox)) throw new InvalidOperationException("Missing sing-box engine.");
         if (!File.Exists(wireGuard)) throw new InvalidOperationException("Missing WireGuard engine.");
+        if (!File.Exists(awgHost) || !File.Exists(awgDll) || !File.Exists(wintun))
+            throw new InvalidOperationException("Missing AmneziaWG engine.");
+        // The AWG adapter is our own c-shared build; Wintun is the signed
+        // kernel driver it loads.
+        if (!WinTrust.IsSignedBy(wintun, "WireGuard LLC"))
+            throw new InvalidOperationException("Wintun driver signature could not be verified.");
         // Refuse to package an engine whose publisher cannot be verified.
         VerifyPublisher(wireGuard, "WireGuard LLC");
 
@@ -75,6 +84,10 @@ internal static class Installer
             singBoxSha256 = Sha256(singBox),
             wireGuard,
             wireGuardSha256 = Sha256(wireGuard),
+            amneziaHost = awgHost,
+            amneziaHostSha256 = Sha256(awgHost),
+            amneziaDll = awgDll,
+            amneziaDllSha256 = Sha256(awgDll),
             tunnelDns = "1.1.1.1",
             monitorSeconds = 20,
             transitionSeconds = 45,

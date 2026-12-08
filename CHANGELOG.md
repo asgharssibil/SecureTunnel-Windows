@@ -21,6 +21,13 @@
   service, engines, protected directories, Start menu shortcut and uninstall
   path. Bundles sing-box 1.14.8 and the signed WireGuard for Windows 1.1.1
   client, verified with WinVerifyTrust before the service is pointed at it.
+- AmneziaWG: embedded `tunnel.dll` built from pinned upstream
+  `e90531d15802cb976773f3b63443bc281f738ca3` with the reproducible S4 padding
+  correction, plus signed Wintun 0.14.1 and the dedicated worker. The setup
+  program verifies the Wintun signature before installing.
+- `SecureTunnelSetup.exe --silent [--log <path>]` for unattended deployment.
+- A contract test parses the exact JSON document the setup program writes, so
+  a field-name drift between C# and Go fails in CI instead of at install time.
 - `BUILD.md` documents the exact local build.
 
 ## Unreleased
