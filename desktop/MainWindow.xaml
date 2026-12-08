@@ -17,6 +17,7 @@
             </Border>
             <TextBlock x:Name="ConnectionState" Text="Service status unknown" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
             <TextBlock x:Name="ProtectionState" Text="Protection: unknown" Foreground="#B4C5D3" Margin="0,8,0,20" TextAlignment="Center"/>
+            <TextBlock x:Name="EngineState" Text="Engine: unknown" TextAlignment="Center" Margin="0,0,0,12"/>
             <TextBlock Text="Selected profile" Margin="0,0,0,6"/>
             <ComboBox x:Name="ConnectionProfile" DisplayMemberPath="Label" MinWidth="300" SelectionChanged="ConnectionProfileChanged" Margin="0,0,0,12"/>
             <WrapPanel HorizontalAlignment="Center">
@@ -60,6 +61,6 @@
         </StackPanel>
       </TabItem>
     </TabControl>
-    <TextBlock Grid.Row="2" Text="Connection remains disabled until network protection and the actual data path are verified." TextWrapping="Wrap" Foreground="#B4C5D3"/>
+    <TextBlock Grid.Row="2" Text="Production connection remains disabled; isolated lab controls require explicit opt-in." TextWrapping="Wrap" Foreground="#B4C5D3"/>
   </Grid>
 </Window>

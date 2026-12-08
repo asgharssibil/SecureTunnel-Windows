@@ -81,7 +81,7 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
  defer provision.Close()
  count:=2
  done:=make(chan error,2)
- go func(){done<-control.RunSessionHost(ctx,l,s.userSID,runtime.Manager,runtime.Factory.Lookup,2*time.Second,2*time.Minute)}()
+ go func(){done<-control.RunIsolatedLabHost(ctx,l,s.userSID,runtime.Manager,runtime.Factory.Lookup,2*time.Second,2*time.Minute)}()
  go func(){done<-control.ServeProvision(ctx,provision,s.userSID,session.Provision(boot,runtime.Store.Store))}()
  running:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
  status<-running

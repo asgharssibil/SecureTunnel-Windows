@@ -3,7 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 namespace SecureTunnel.Desktop;
-internal record ControlReply(string State,string Protection,bool CanConnect,bool Busy,string? ErrorCode);
+internal record ControlReply(string State,string Protection,bool CanConnect,bool Busy,string? ErrorCode,bool LabMode,string Engine,ulong Generation);
 internal static class ControlClient
 {
     public static async Task<ControlReply> RequestAsync(string operation,string? id,CancellationToken token){
@@ -41,6 +41,11 @@ internal static class ControlClient
         if(error!=null&&(error.Length>80||error.Any(c=>!(c is >= 'A' and <= 'Z' or '_' or >= '0' and <= '9'))))throw new InvalidDataException();
         if(can)throw new InvalidDataException(); // No qualified production backend yet.
         if(protection is not ("Not implemented" or "Unverified" or "Unknown"))throw new InvalidDataException();
-        return new(state,protection,can,busy,error);
+        bool lab=root.TryGetProperty("labMode",out var labValue)&&labValue.GetBoolean();
+        string engine=root.TryGetProperty("engine",out var en)?en.GetString()??"": "";
+        ulong generation=root.TryGetProperty("generation",out var gen)?gen.GetUInt64():0;
+        if(engine is not ("" or "AmneziaWG" or "WireGuard" or "sing-box"))throw new InvalidDataException();
+        if(lab&&protection!="Unverified")throw new InvalidDataException();
+        return new(state,protection,can,busy,error,lab,engine,generation);
     }
 }

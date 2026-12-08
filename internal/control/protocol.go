@@ -12,6 +12,8 @@ type Response struct{
  CanConnect bool `json:"canConnect"`
  Busy bool `json:"busy,omitempty"`
  Generation uint64 `json:"generation,omitempty"`
+ LabMode bool `json:"labMode,omitempty"`
+ Engine string `json:"engine,omitempty"`
  ErrorCode string `json:"errorCode,omitempty"`
 }
 func DevelopmentStatus()Response{return Response{Version:Version,State:"Disconnected",Protection:"Not implemented",CanConnect:false}}

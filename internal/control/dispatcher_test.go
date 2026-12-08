@@ -52,3 +52,15 @@ func TestDispatcherProtocolRejectsArbitraryInput(t *testing.T){
   "{\"version\":1,\"operation\":\"status\"}{}\n",
  }{called=false;v:=HandleCommand(strings.NewReader(raw),handler);if v.ErrorCode==""||called{t.Fatal(v,called)}}
 }
+
+func TestLabStatusNeverClaimsProductionProtection(t *testing.T){
+ lookup:=func(string)(lifecycle.Profile,error){return lifecycle.Profile{},errors.New("no profile")}
+ for _,lab:=range []bool{false,true}{
+  b:=&testBackend{state:lifecycle.Status{State:lifecycle.Connected,Engine:"AmneziaWG",Generation:3,ErrorCode:"TEST_ERROR"}}
+  d,e:=newDispatcher(b,lookup,lab);if e!=nil{t.Fatal(e)}
+  v:=d.Dispatch(Request{Version:Version,Operation:"status"})
+  if v.LabMode!=lab||v.CanConnect||v.Protection!="Unverified"||v.Engine!="AmneziaWG"||v.Generation!=3||v.ErrorCode!="TEST_ERROR"{t.Fatal(v)}
+  ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+  e=d.Close(ctx);cancel();if e!=nil{t.Fatal(e)}
+ }
+}

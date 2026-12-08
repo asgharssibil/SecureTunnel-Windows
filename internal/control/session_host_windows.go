@@ -19,10 +19,18 @@ type MonitoredBackend interface{
 // dispatcher, health monitor and shutdown. A transport/monitor failure
 // cancels both; cleanup retains protection. Never hide a failed cleanup.
 func RunSessionHost(ctx context.Context,l net.Listener,sid string,b MonitoredBackend,lookup Lookup,interval,shutdown time.Duration)error{
+ return runSessionHost(ctx,l,sid,b,lookup,interval,shutdown,false)
+}
+// The explicit lab SCM mode is the only service that advertises LabMode.
+// CanConnect remains false; no production protection claim.
+func RunIsolatedLabHost(ctx context.Context,l net.Listener,sid string,b MonitoredBackend,lookup Lookup,interval,shutdown time.Duration)error{
+ return runSessionHost(ctx,l,sid,b,lookup,interval,shutdown,true)
+}
+func runSessionHost(ctx context.Context,l net.Listener,sid string,b MonitoredBackend,lookup Lookup,interval,shutdown time.Duration,lab bool)error{
  if l==nil{return errors.New("missing session listener")}
  defer l.Close()
  if b==nil||lookup==nil||interval<250*time.Millisecond||interval>time.Minute||shutdown<=0||shutdown>5*time.Minute{return errors.New("invalid session host")}
- d,e:=NewDispatcher(b,lookup);if e!=nil{return e}
+ d,e:=newDispatcher(b,lookup,lab);if e!=nil{return e}
  run,cancel:=context.WithCancel(ctx);defer cancel()
  pipeDone,monitorDone:=make(chan error,1),make(chan error,1)
  go func(){pipeDone<-ServeCommands(run,l,sid,d.Dispatch)}()

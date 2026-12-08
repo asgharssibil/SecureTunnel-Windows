@@ -26,15 +26,19 @@ type Dispatcher struct{
  done chan struct{}
  mu sync.Mutex
  closed,busy bool
+ labMode bool
  pending chan command
  lastError string
  cleanup chan struct{}
  cleanupErr error
 }
 func NewDispatcher(b Backend,lookup Lookup)(*Dispatcher,error){
+ return newDispatcher(b,lookup,false)
+}
+func newDispatcher(b Backend,lookup Lookup,lab bool)(*Dispatcher,error){
  if b==nil||lookup==nil{return nil,errors.New("backend and trusted registry required")}
  ctx,cancel:=context.WithCancel(context.Background())
- d:=&Dispatcher{backend:b,lookup:lookup,ctx:ctx,cancel:cancel,done:make(chan struct{}),pending:make(chan command,1)}
+ d:=&Dispatcher{backend:b,lookup:lookup,labMode:lab,ctx:ctx,cancel:cancel,done:make(chan struct{}),pending:make(chan command,1)}
  go d.run()
  return d,nil
 }
@@ -47,7 +51,8 @@ func(d *Dispatcher) statusLocked()Response{
  s:=d.backend.Status()
  // Protection is not inferred from a lifecycle state. A scoped or simulated
  // backend cannot establish system-wide protection.
- v:=Response{Version:Version,State:string(s.State),Protection:"Unverified",CanConnect:false,Busy:d.busy,Generation:s.Generation,ErrorCode:d.lastError}
+ v:=Response{Version:Version,State:string(s.State),Protection:"Unverified",CanConnect:false,Busy:d.busy,Generation:s.Generation,ErrorCode:d.lastError,LabMode:d.labMode,Engine:s.Engine}
+ if v.ErrorCode==""{v.ErrorCode=s.ErrorCode}
  if d.closed{v.ErrorCode="SERVICE_STOPPING"}
  return v
 }

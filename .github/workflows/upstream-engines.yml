@@ -163,6 +163,18 @@ jobs:
       - name: Assemble self-contained Windows development bundle
         shell: pwsh
         run: ./scripts/build-dev-bundle.ps1
+      - name: Compile and exercise development EXE installer
+        shell: pwsh
+        run: ./scripts/build-test-development-installer.ps1
+      - name: Upload development EXE installer (not a qualified VPN)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: |
+            installer-output/SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+            installer-output/SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload non-installable development bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

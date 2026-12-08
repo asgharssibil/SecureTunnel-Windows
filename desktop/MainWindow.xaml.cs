@@ -9,25 +9,33 @@ public partial class MainWindow : Window
     private bool busy;
     private bool profilesBusy;
     private bool canConnect;
+    private bool labConsent;
+    private bool labAvailable;
+    private bool CanOperate=>canConnect||(labConsent&&labAvailable);
     private bool serviceBusy;
     private string serviceState="Unknown";
     private readonly System.Windows.Threading.DispatcherTimer statusTimer=new(){Interval=TimeSpan.FromSeconds(2)};
     public MainWindow(){
         InitializeComponent();
         statusTimer.Tick+=async (_,_)=>await RefreshAsync();
-        Loaded += async (_,_)=> { await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start(); };
+        Loaded += async (_,_)=> {
+            if(Environment.GetCommandLineArgs().Contains("--isolated-lab",StringComparer.Ordinal)){
+                labConsent=MessageBox.Show("Only use this mode in a disposable isolated VM with independent recovery. System-wide VPN protection is NOT verified. Enable experimental controls?","Isolated laboratory mode",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
+            }
+            await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start();
+        };
         Closed += (_,_)=>statusTimer.Stop();
     }
     private void UpdateControls(){
         if(ConnectButton==null||DisconnectButton==null||ConnectionProfile==null)return;
-        ConnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&!profilesBusy&&ConnectionProfile.SelectedItem is ProfileItem;
-        DisconnectButton.IsEnabled=canConnect&&!busy&&!serviceBusy&&serviceState=="Connected";
+        ConnectButton.IsEnabled=CanOperate&&!busy&&!serviceBusy&&!profilesBusy&&ConnectionProfile.SelectedItem is ProfileItem;
+        DisconnectButton.IsEnabled=CanOperate&&!busy&&!serviceBusy&&(serviceState=="Connected"||serviceState=="Guarded"||serviceState=="Error");
         ConnectButton.Content=serviceState=="Connected"?"Switch":"Connect";
     }
     private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e)=>UpdateControls();
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async void ConnectClick(object sender,RoutedEventArgs e){
-        if(!canConnect||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
+        if(!CanOperate||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
         // Never initiate a connection until the selected profile has been
         // accepted by the authenticated service. Development status still
         // keeps Connect disabled until the production backend is qualified.
@@ -41,7 +49,7 @@ public partial class MainWindow : Window
         finally{profilesBusy=false;UpdateControls();}
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
-        if(!canConnect||serviceBusy)return;
+        if(!CanOperate||serviceBusy)return;
         await SendAsync("disconnect",null);
     }
     private Task RefreshAsync()=>SendAsync("status",null);
@@ -52,15 +60,17 @@ public partial class MainWindow : Window
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var reply=await ControlClient.RequestAsync(operation,profileId,timeout.Token);
             canConnect=reply.CanConnect;
+            labAvailable=reply.LabMode;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
             // The development/scoped host may report a route connection but
             // it must never be shown as a protected user VPN.
             ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
-            ProtectionState.Text="Protection: "+reply.Protection;
-            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":"Connection requires a qualified service.";
+            ProtectionState.Text=reply.LabMode?"LAB ONLY — global protection unverified":"Protection: "+reply.Protection;
+            EngineState.Text=$"Engine: {(reply.Engine==""?"none":reply.Engine)} · Generation: {reply.Generation}";
+            CommandState.Text=reply.ErrorCode!=null?"Service rejected the operation: "+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"Connection requires a qualified service.";
         }catch{
-            canConnect=false;serviceBusy=false;serviceState="Unknown";
+            canConnect=false;labAvailable=false;serviceBusy=false;serviceState="Unknown";EngineState.Text="Engine: unknown";
             ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
         }finally{busy=false;UpdateControls();}
     }
@@ -79,7 +89,7 @@ public partial class MainWindow : Window
             UpdateControls();
             ProfilesStatus.Text=operation is "import" or "fetch"?$"Added {reply.Added}; unsupported entries skipped: {reply.Skipped}.":$"Saved profiles: {ProfilesList.Items.Count}.";
         }catch{ProfilesStatus.Text="Profile operation failed or helper unavailable.";}
-        finally{profilesBusy=false;}
+        finally{profilesBusy=false;UpdateControls();}
     }
     private async void ProfilesRefreshClick(object sender,RoutedEventArgs e)=>await ProfilesAsync("list");
     private async void ClipboardClick(object sender,RoutedEventArgs e){
@@ -89,7 +99,7 @@ public partial class MainWindow : Window
     }
     private async void FileClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;
-        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Profile files|*.conf;*.json;*.txt;*.sub|All files|*.*",CheckFileExists=true};
+        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="Profile files|*.conf;*.json;*.txt;*.sub;*.vpn|All files|*.*",CheckFileExists=true};
         if(dialog.ShowDialog()!=true)return;
         try{
             await using var stream=File.OpenRead(dialog.FileName);

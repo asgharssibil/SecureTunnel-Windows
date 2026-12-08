@@ -102,6 +102,14 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
  }}
 }
 func main(){
+ if len(os.Args)==2&&os.Args[1]=="--install-development-status"{
+  if e:=installPreviewService();e!=nil{os.Exit(2)}
+  return
+ }
+ if len(os.Args)==2&&os.Args[1]=="--uninstall-development-status"{
+  if e:=uninstallPreviewService();e!=nil{os.Exit(2)}
+  return
+ }
  // Offline exact-key cleanup, after service unregistration. Never expose
  // this operation on the user pipe; retain the journal for recovery.
  if len(os.Args)==5&&os.Args[1]=="--remove-scoped-policy"{
