@@ -14,6 +14,7 @@ internal static class Service
     private const uint ServiceNoChange = 0xFFFFFFFF;
     private const uint ServiceControlStop = 0x00000001;
     private const uint ServiceStopped = 0x00000001;
+    private const uint ServiceRunning = 0x00000004;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ServiceStatus
@@ -119,6 +120,23 @@ internal static class Service
                     var error = Marshal.GetLastWin32Error();
                     if (error != 1056) throw Win32($"Could not start the service (error {error})");
                 }
+                // A registered service is not an installed one. Wait for it to
+                // reach Running so setup never reports success for a service
+                // that crashed on its configuration.
+                for (var i = 0; i < 40; i++)
+                {
+                    if (!QueryServiceStatusEx(service, 0, out var info,
+                            (uint)Marshal.SizeOf<ServiceStatusProcess>(), out _))
+                        throw Win32("Could not query the service state");
+                    if (info.CurrentState == ServiceRunning) return;
+                    if (info.CurrentState == ServiceStopped)
+                        throw new InvalidOperationException(
+                            $"The SecureTunnel service stopped immediately (exit code {info.Win32ExitCode}). " +
+                            "Run 'SecureTunnelSetup.exe --uninstall', then check " + Installer.DataDir + " and try again.");
+                    Thread.Sleep(500);
+                }
+                throw new InvalidOperationException(
+                    "The SecureTunnel service did not reach the running state in 20 seconds.");
             }
             finally { CloseServiceHandle(service); }
         }
