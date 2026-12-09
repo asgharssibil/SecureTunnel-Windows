@@ -36,3 +36,16 @@ func TestBootstrapRejectsBeforeLookup(t *testing.T){
  b,e=NewEndpointBootstrap(netip.MustParseAddr("192.0.2.53"),nil);if e!=nil{t.Fatal(e)}
  if _,_,e=b(context.Background(),"trojan","trojan://synthetic@example.test:443");e==nil{t.Fatal("hostname resolved without trusted resolver")}
 }
+
+func TestBootstrapCanceledContext(t *testing.T){
+ dns:=netip.MustParseAddr("192.0.2.53")
+ ctx,cancel:=context.WithCancel(context.Background())
+ calls:=0
+ b,e:=NewEndpointBootstrap(dns,func(context.Context,string)([]netip.Addr,error){
+  calls++;cancel();return []netip.Addr{netip.MustParseAddr("192.0.2.10")},nil
+ });if e!=nil{t.Fatal(e)}
+ ip,d,e:=b(ctx,"trojan","trojan://synthetic@vpn.example.test:443")
+ if e==nil||ip.IsValid()||d.IsValid()||calls!=1{t.Fatal("canceled lookup returned usable result")}
+ ip,d,e=b(ctx,"trojan","trojan://synthetic@192.0.2.10:443")
+ if e==nil||ip.IsValid()||d.IsValid()||calls!=1{t.Fatal("canceled numeric bootstrap accepted")}
+}

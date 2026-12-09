@@ -97,6 +97,7 @@ func NewEndpointBootstrap(dns netip.Addr,lookup HostLookup) (Bootstrap,error){
   bad:=errors.New("endpoint resolution unavailable")
   if ctx.Err()!=nil{return netip.Addr{},netip.Addr{},bad}
   endpoint,e:=CandidateEndpoint(protocol,raw);if e!=nil{return netip.Addr{},netip.Addr{},bad}
+  if ctx.Err()!=nil{return netip.Addr{},netip.Addr{},bad}
   if ip,e:=netip.ParseAddr(endpoint.Host);e==nil{return ip,dns,nil}
   if lookup==nil{return netip.Addr{},netip.Addr{},bad}
   answers,e:=lookup(ctx,endpoint.Host)
