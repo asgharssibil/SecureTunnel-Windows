@@ -49,6 +49,7 @@ func downloadCandidate(ctx context.Context,c *http.Client,base,tag,installed,arc
  if !strings.HasPrefix(tag,"v")||len(tag)>40||len(key)!=ed25519.PublicKeySize||!filepath.IsAbs(root)||filepath.Clean(root)!=root||(arch!="x64"&&arch!="arm64"){return fail()}
  if _,ok:=version(tag[1:]);!ok{return fail()}
  if _,ok:=version(installed);!ok{return fail()}
+ if ctx.Err()!=nil{return fail()}
  info,e:=os.Lstat(root);if e!=nil||!info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fail()}
  prefix:=base+tag+"/"
  raw,e:=readAsset(ctx,c,prefix+"update-"+arch+".json",65536);if e!=nil{return fail()}

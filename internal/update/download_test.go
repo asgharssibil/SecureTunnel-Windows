@@ -48,3 +48,17 @@ func TestDownloadSignedCandidate(t *testing.T){
   files,e:=os.ReadDir(root);if e!=nil{t.Fatal(e)};for _,f:=range files{if f.Name()!=m.Filename{t.Fatal("partial staging file remained")}}
  })}
 }
+
+func TestDownloadCanceledBeforeNetwork(t *testing.T){
+ pub,_,e:=ed25519.GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
+ ctx,cancel:=context.WithCancel(context.Background());cancel()
+ var calls atomic.Int32
+ client:=&http.Client{Transport:countingUpdateTransport{calls:&calls}}
+ _,file,e:=downloadCandidate(ctx,client,"https://example.invalid/","v1.2.3","1.2.2","x64",pub,t.TempDir())
+ if e==nil||file!=""||calls.Load()!=0{t.Fatal("canceled update reached transport or returned candidate")}
+}
+type countingUpdateTransport struct{calls *atomic.Int32}
+func (t countingUpdateTransport) RoundTrip(r *http.Request)(*http.Response,error){
+ t.calls.Add(1)
+ return nil,context.Canceled
+}
