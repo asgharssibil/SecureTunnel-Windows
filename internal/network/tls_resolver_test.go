@@ -42,9 +42,20 @@ func TestTLSResolverAuthenticatedLocal(t *testing.T){
  checks:=0
  r:=TLSResolver{Server:target,ServerName:"example.com",Source:netip.MustParseAddr("127.0.0.1"),Roots:roots,Authorize:func(_ context.Context,a netip.AddrPort)error{checks++;if a!=target{return errors.New("wrong route")};return nil}}
  a,e:=r.Lookup(context.Background(),"vpn.example.test");if e!=nil||len(a)!=1||a[0].String()!="192.0.2.10"||checks!=2||queries.Load()!=1{t.Fatal("TLS resolution failed",e,checks)}
- r.ServerName="wrong.example";if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=1{t.Fatal("TLS identity bypass")}
+ ctx,cancel:=context.WithCancel(context.Background())
+ checks=0
+ r.Authorize=func(context.Context,netip.AddrPort)error{checks++;if checks==2{cancel()};return nil}
+ if a,e=r.Lookup(ctx,"vpn.example.test");e==nil||len(a)!=0||checks!=2||queries.Load()!=2{t.Fatal("canceled final authorization returned DNS answers",e)}
+ cancel()
+ ctx,cancel=context.WithCancel(context.Background())
+ checks=0
+ r.Authorize=func(context.Context,netip.AddrPort)error{checks++;cancel();return nil}
+ if a,e=r.Lookup(ctx,"vpn.example.test");e==nil||len(a)!=0||checks!=1||queries.Load()!=2{t.Fatal("canceled initial authorization accepted",e)}
+ cancel()
+ r.Authorize=func(context.Context,netip.AddrPort)error{return nil}
+ r.ServerName="wrong.example";if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=2{t.Fatal("TLS identity bypass")}
  r.ServerName="example.com";r.Authorize=func(context.Context,netip.AddrPort)error{return errors.New("guard not active")}
- if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=1{t.Fatal("unguarded DNS query")}
+ if _,e=r.Lookup(context.Background(),"vpn.example.test");e==nil||queries.Load()!=2{t.Fatal("unguarded DNS query")}
 }
 
 func TestDNSRejectsUnrelatedAnswer(t *testing.T){

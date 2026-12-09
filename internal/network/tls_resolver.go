@@ -97,7 +97,8 @@ func dnsAnswers(q,b []byte,host string,typ uint16)([]netip.Addr,error){
 func(r TLSResolver)query(ctx context.Context,host string,typ uint16)([]netip.Addr,error){
  if r.Authorize==nil||!dnsAddress(r.Server.Addr())||r.Server.Port()==0||!dnsAddress(r.Source)||r.Source.Is4()!=r.Server.Addr().Is4()||!dnsHost(r.ServerName){return nil,errDNS}
  q,e:=dnsQuery(host,typ);if e!=nil{return nil,errDNS}
- if e=r.Authorize(ctx,r.Server);e!=nil{return nil,errDNS}
+ if ctx.Err()!=nil{return nil,errDNS}
+ if e=r.Authorize(ctx,r.Server);e!=nil||ctx.Err()!=nil{return nil,errDNS}
  d:=tls.Dialer{NetDialer:&net.Dialer{Timeout:4*time.Second,LocalAddr:&net.TCPAddr{IP:r.Source.AsSlice()},ControlContext:r.SocketControl},Config:&tls.Config{ServerName:r.ServerName,RootCAs:r.Roots,MinVersion:tls.VersionTLS12}}
  c,e:=d.DialContext(ctx,"tcp",r.Server.String());if e!=nil{return nil,errDNS};defer c.Close()
  stop:=context.AfterFunc(ctx,func(){_ = c.Close()});defer stop()
@@ -108,7 +109,7 @@ func(r TLSResolver)query(ctx context.Context,host string,typ uint16)([]netip.Add
  n:=int(binary.BigEndian.Uint16(hdr[:]));if n<12||n>16384{return nil,errDNS}
  b:=make([]byte,n);if _,e=io.ReadFull(c,b);e!=nil{return nil,errDNS}
  answers,e:=dnsAnswers(q,b,host,typ);if e!=nil||ctx.Err()!=nil{return nil,errDNS}
- if e=r.Authorize(ctx,r.Server);e!=nil{return nil,errDNS};return answers,nil
+ if e=r.Authorize(ctx,r.Server);e!=nil||ctx.Err()!=nil{return nil,errDNS};return answers,nil
 }
 // Lookup intentionally stops on a valid A answer. AAAA is tried only on
 // authenticated empty A answers, never after transport/TLS/guard failure.
