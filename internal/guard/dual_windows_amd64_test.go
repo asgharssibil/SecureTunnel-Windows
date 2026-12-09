@@ -16,7 +16,17 @@ func TestNativeDualGuard(t *testing.T){
  if loop.LUID==0{t.Fatal("no loopback identity")}
  resolutions:=0
  ep:=func(context.Context,lifecycle.Profile)(*DualEndpoint,error){resolutions++;return &DualEndpoint{Address:addr,Transports:TransportTCP|TransportUDP,Physical:loop},nil}
- tun:=func(context.Context,lifecycle.Profile)(Identity,error){return loop,nil}
+ // Use a distinct live interface for the tunnel identity. The loopback
+ // endpoint remains executable-scoped; this is not a real tunnel test.
+ var tunnel Identity
+ for _,i:=range mustInterfaces(t){
+  if i.Flags&net.FlagLoopback!=0{continue}
+  candidate,err:=Interface(uint32(i.Index))
+  if err==nil&&candidate.LUID!=0&&candidate.LUID!=loop.LUID{tunnel=candidate;break}
+ }
+ if tunnel.LUID==0{t.Fatal("no distinct live interface for dual guard fixture")}
+ selected:=loop
+ tun:=func(context.Context,lifecycle.Profile)(Identity,error){return selected,nil}
  g,e:=NewDualScoped(dll,digest,scope,k,ep,tun);if e!=nil{t.Fatal(e)}
  ctx:=context.Background()
  defer func(){if e:=g.Release(ctx);e!=nil{t.Error(e)}}()
@@ -30,6 +40,11 @@ func TestNativeDualGuard(t *testing.T){
  if e=g.Hold(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
  if !tryTCP()||!tryUDP(2){t.Fatal("dual endpoint not permitted")}
  if e=g.Commit(ctx,lifecycle.Profile{ID:"different",Engine:"sing-box"});e==nil{t.Fatal("unheld target committed")}
+ // Native validation must reject overlapping physical and tunnel identities.
+ if e=g.Commit(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e==nil{t.Fatal("same-interface commit accepted")}
+ if e=g.VerifyCommitted(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e==nil{t.Fatal("rejected commit reported committed")}
+ if !tryTCP()||!tryUDP(6){t.Fatal("rejected commit damaged endpoint hold")}
+ selected=tunnel
  if e=g.Commit(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
  if resolutions!=1{t.Fatal("physical endpoint resolved again after tunnel start")}
  if e=g.VerifyCommitted(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
