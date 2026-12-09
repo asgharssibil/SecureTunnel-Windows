@@ -6,6 +6,7 @@ import(
  "context"
  "errors"
  "net"
+ "net/netip"
  "os"
  "path/filepath"
  "sync/atomic"
@@ -77,10 +78,25 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
  // Off is explicit and releases only this scoped hold after verified
  // recovery. Never leave a hidden persistent rule in a disconnected Off
  // session. Split routing in this mode is laboratory-only.
- if c.killMode()==lifecycle.Off{if e=g.Release(ctx);e!=nil{_ = runtime.Close();return true,28}}
- // Do not share the session guard with bootstrap DNS. Only numeric
- // endpoints are allowed in this mode until combined DNS policy is ready.
+ if c.killMode()!=lifecycle.Strict{if e=g.Release(ctx);e!=nil{_ = runtime.Close();return true,28}}
+ // Numeric endpoints require no DNS. An explicitly configured DoT
+ // resolver is allowed only when the lifecycle manager is idle and owns
+ // the same guard for the entire lookup. No OS resolver fallback.
  boot,e:=session.NewEndpointBootstrap(c.TunnelDNS,nil);if e!=nil{_ = runtime.Close();return true,23}
+ if c.ResolverServer.IsValid(){
+  guarded,e:=session.NewScopedDNSBootstrap(c.TunnelDNS,g,network.TLSResolver{Server:c.ResolverServer,ServerName:c.ResolverName,Source:c.ResolverSource})
+  if e!=nil{_ = runtime.Close();return true,23}
+  numeric:=boot
+  boot=func(ctx context.Context,protocol,raw string)(ip,dns netip.Addr,err error){
+   spec,e:=session.CandidateEndpoint(protocol,raw);if e!=nil{return ip,dns,e}
+   if _,e=netip.ParseAddr(spec.Host);e==nil{return numeric(ctx,protocol,raw)}
+   e=runtime.Manager.WithIdleBootstrap(ctx,func(c context.Context)error{
+    ip,dns,err=guarded(c,protocol,raw);return err
+   })
+   if e!=nil{return netip.Addr{},netip.Addr{},e}
+   return ip,dns,nil
+  }
+ }
  provisionHandler:=session.Provision(boot,runtime.Store.Store)
  var allowedSplit *session.SplitPolicy
  if c.SplitRoot!=""{
@@ -97,6 +113,9 @@ func(s service)executeLab(requests <-chan svc.ChangeRequest,status chan<- svc.St
   provisionHandler,e=session.ProvisionWithSplitPolicy(boot,runtime.Store.Store,policy);if e!=nil{_ = runtime.Close();return true,29}
   allowedSplit=&policy
  }
+ // A previously accepted immutable profile can switch while connected
+ // without reopening bootstrap DNS or replacing its stored endpoint.
+ provisionHandler=session.ProvisionRegistered(runtime.Store.LookupPlan,provisionHandler,allowedSplit,c.TunnelDNS)
  l,e:=control.Listen(control.PipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}
  defer l.Close()
  provision,e:=control.Listen(control.ProvisionPipeName,s.userSID);if e!=nil{_ = runtime.Close();return true,24}

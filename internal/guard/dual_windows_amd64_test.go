@@ -14,7 +14,8 @@ func TestNativeDualGuard(t *testing.T){
  var loop Identity
  for _,i:=range mustInterfaces(t){if i.Flags&net.FlagLoopback!=0{loop,e=Interface(uint32(i.Index));if e==nil{break}}}
  if loop.LUID==0{t.Fatal("no loopback identity")}
- ep:=func(context.Context,lifecycle.Profile)(*DualEndpoint,error){return &DualEndpoint{Address:addr,Transports:TransportTCP|TransportUDP,Physical:loop},nil}
+ resolutions:=0
+ ep:=func(context.Context,lifecycle.Profile)(*DualEndpoint,error){resolutions++;return &DualEndpoint{Address:addr,Transports:TransportTCP|TransportUDP,Physical:loop},nil}
  tun:=func(context.Context,lifecycle.Profile)(Identity,error){return loop,nil}
  g,e:=NewDualScoped(dll,digest,scope,k,ep,tun);if e!=nil{t.Fatal(e)}
  ctx:=context.Background()
@@ -28,6 +29,10 @@ func TestNativeDualGuard(t *testing.T){
  if !tryTCP()||!tryUDP(1){t.Fatal("baseline failed")}
  if e=g.Hold(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
  if !tryTCP()||!tryUDP(2){t.Fatal("dual endpoint not permitted")}
+ if e=g.Commit(ctx,lifecycle.Profile{ID:"different",Engine:"sing-box"});e==nil{t.Fatal("unheld target committed")}
+ if e=g.Commit(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
+ if resolutions!=1{t.Fatal("physical endpoint resolved again after tunnel start")}
+ if e=g.VerifyCommitted(ctx,lifecycle.Profile{ID:"test",Engine:"sing-box"});e!=nil{t.Fatal(e)}
  recovered,e:=RecoverDualScoped(ctx,dll,digest,scope,path,ep,tun);if e!=nil{t.Fatal(e)}
  if tryTCP()||tryUDP(3){t.Fatal("recovery kept endpoint open")}
  if e=recovered.VerifyAbsent(ctx);e==nil{t.Fatal("installed hold reported absent")}

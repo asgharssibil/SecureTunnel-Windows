@@ -38,3 +38,19 @@ func provisionWithPolicy(bootstrap Bootstrap,store StorePlan,policy *SplitPolicy
   if e=store(ctx,p);e!=nil{return bad};return nil
  }
 }
+
+// ProvisionRegistered recognizes an exact retry before performing DNS.
+// An immutable registered ID may never be changed or implicitly downgraded
+// to a different split or resolver policy. A new hostname requires idle
+// bootstrap. Endpoint refresh for an existing ID is a separate operation.
+func ProvisionRegistered(lookup func(string)(Plan,error),next func(context.Context,control.ProvisionRequest)error,policy *SplitPolicy,dns netip.Addr)func(context.Context,control.ProvisionRequest)error{
+ return func(ctx context.Context,r control.ProvisionRequest)error{
+  bad:=errors.New("registered candidate rejected")
+  if ctx.Err()!=nil||lookup==nil||next==nil||r.Version!=control.Version||!validID(r.ProfileID){return bad}
+  if p,e:=lookup(r.ProfileID);e==nil{
+   if p.target.ID!=r.ProfileID||p.protocol!=r.Protocol||p.original!=r.Original||p.dns!=dns||!p.MatchesLabSplit(policy){return bad}
+   return nil
+  }
+  return next(ctx,r)
+ }
+}

@@ -1,5 +1,5 @@
 package lifecycle
-import("context";"testing";"time")
+import("context";"errors";"testing";"time")
 type modeGuard struct{*fake}
 func(g modeGuard)VerifyCommitted(context.Context,Profile)error{return nil}
 func TestKillModes(t *testing.T){
@@ -42,4 +42,25 @@ func TestRestrictedEngineModeBeforeTransition(t *testing.T){
   if e==nil||m.Status()!=before{t.Fatal("protected mode accepted split")}
   if len(f.events)!=1||f.events[0]!="validate"{t.Fatal("guard or engine changed before policy check",f.events)}
  }
+}
+
+func TestIdleBootstrapRestoresGuardAndRejectsLiveSession(t *testing.T){
+ for _,mode:=range []KillMode{Off,Smart,Strict}{
+  f:=&fake{};m,e:=NewWithMode(context.Background(),modeGuard{f},f,time.Second,mode);if e!=nil{t.Fatal(e)}
+  f.events=nil
+  before:=m.Status();called:=false
+  if e=m.WithIdleBootstrap(context.Background(),func(context.Context)error{called=true;return errors.New("synthetic failed lookup")});e==nil||!called{t.Fatal("failed lookup reported success")}
+  if m.Status()!=before{t.Fatal("idle status changed")}
+  want:=[]string{"hold","hold"};if mode!=Strict{want=append(want,"release")}
+  if len(f.events)!=len(want){t.Fatal(f.events)};for i,v:=range want{if f.events[i]!=v{t.Fatal(f.events)}}
+  if e=m.Switch(context.Background(),a);e!=nil{t.Fatal(e)}
+  f.events=nil;called=false
+  if e=m.WithIdleBootstrap(context.Background(),func(context.Context)error{called=true;return nil});e==nil||called||len(f.events)!=0{t.Fatal("live session modified")}
+ }
+}
+func TestIdleBootstrapCannotRaceTransition(t *testing.T){
+ f:=&fake{};m,e:=NewWithMode(context.Background(),modeGuard{f},f,time.Second,Strict);if e!=nil{t.Fatal(e)}
+ m.operation.Lock()
+ defer m.operation.Unlock()
+ if e=m.WithIdleBootstrap(context.Background(),func(context.Context)error{t.Fatal("executed while locked");return nil});e==nil{t.Fatal("busy manager accepted bootstrap")}
 }

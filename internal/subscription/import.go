@@ -47,7 +47,15 @@ func classify(s string)(Candidate,bool){
   u,e:=url.Parse(s);if e!=nil||u.Hostname()==""||u.User==nil||u.User.Username()==""{return Candidate{},false}
   p:=u.Port();if p!=""{n,e:=strconv.ParseUint(p,10,16);if e!=nil||n==0{return Candidate{},false}}else if scheme!="hy2"&&scheme!="hysteria2"{return Candidate{},false}
   q:=u.Query();for _,key:=range []string{"allowInsecure","insecure"}{v:=strings.ToLower(q.Get(key));if v=="1"||v=="true"{return Candidate{},false}}
- case "vpn","awg","wg":
+ case "awg","wg":
+  // Only documented textual native configuration encoded as base64.
+  // Never downgrade AWG or treat opaque proprietary data as a tunnel.
+  b,ok:=decode(strings.SplitN(body,"#",2)[0]);if !ok{return Candidate{},false}
+  w,e:=profile.ParseWire(string(b),scheme=="awg");if e!=nil||scheme=="wg"&&w.Engine()!="WireGuard"{return Candidate{},false}
+  return Candidate{w.Engine(),w.Original()},true
+ case "vpn":
+  // Retain opaque Amnezia candidates for explicit compatibility handling.
+  // Do not present them as validated native configs.
   if _,ok:=decode(strings.SplitN(body,"#",2)[0]);!ok{return Candidate{},false}
  default:return Candidate{},false
  }
@@ -65,7 +73,13 @@ func Parse(raw string)(Result,error){
   if j["outbounds"]==nil&&j["endpoints"]==nil{return Result{},errors.New("unrecognized JSON configuration")}
   return Result{Candidates:[]Candidate{{"sing-box JSON",raw}}},nil
  }
- if !strings.Contains(s,"://"){if b,ok:=decode(s);ok{s=string(b)}}
+ if !strings.Contains(s,"://"){if b,ok:=decode(s);ok{
+  s=string(b)
+  if strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.TrimPrefix(s,"\ufeff"))),"[interface]"){
+   w,e:=profile.ParseWire(s,false);if e!=nil{return Result{},errors.New("invalid encoded native configuration")}
+   return Result{Candidates:[]Candidate{{w.Engine(),w.Original()}}},nil
+  }
+ }}
  if strings.ContainsRune(s,0){return Result{},errors.New("invalid subscription body")}
  var out Result
  count:=0

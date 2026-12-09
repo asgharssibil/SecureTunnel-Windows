@@ -80,16 +80,26 @@ func(m *Manager) Switch(ctx context.Context,p Profile)error{
  if err!=nil||replacement==nil{return errors.New("engine unavailable")}
  if _,ok:=replacement.(DataPathVerifier);m.requireDataPath&&!ok{return errors.New("authenticated data-path verifier required")}
  if v,ok:=replacement.(ModeRestrictedEngine);ok&&!v.AllowsKillMode(m.mode){return errors.New("engine policy conflicts with kill-switch mode")}
- if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});err!=nil{
+ // While the old tunnel still owns routes, resolving the new physical
+ // endpoint can select that tunnel or fail. First establish a block-only
+ // hold, retire the old engine, then resolve the replacement path.
+ hadCurrent:=m.current!=nil
+ firstHold:=p;if hadCurrent{firstHold=Profile{}}
+ if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,firstHold)});err!=nil{
   return m.protectionFailure("GUARD_HOLD_FAILED")
  }
- s:=Connecting;if m.current!=nil{s=Switching}
+ s:=Connecting;if hadCurrent{s=Switching}
  generation:=m.next();m.publish(s,"",Profile{})
  if m.current!=nil{
   if err=m.invoke(m.current.Stop);err!=nil{if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return m.protectionFailure("OLD_ENGINE_STOP_FAILED_HOLD_FAILED")}
    m.publish(Guarded,"OLD_ENGINE_STOP_FAILED",Profile{});return errors.New("previous engine did not retire")}
   m.current=nil
  }
+ if ctx.Err()!=nil{return m.reholdAbort("OPERATION_CANCELED")}
+ if hadCurrent{
+  if err=m.invoke(func(c context.Context)error{return m.guard.Hold(c,p)});err!=nil{return m.reholdAbort("TARGET_HOLD_FAILED")}
+ }
+ if ctx.Err()!=nil{return m.reholdAbort("OPERATION_CANCELED")}
  m.current=replacement
  if err=m.invoke(func(c context.Context)error{return replacement.Start(c,p,generation)});err!=nil{return m.reholdAbort("ENGINE_START_FAILED")}
  if err=m.invoke(replacement.Verify);err!=nil{return m.reholdAbort("ROUTE_VERIFICATION_FAILED")}

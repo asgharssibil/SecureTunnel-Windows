@@ -133,3 +133,19 @@ jobs:
           go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
           if ($LASTEXITCODE -ne 0) { throw 'service build failed' }
           ./scripts/test-scm-scoped-cleanup.ps1
+
+      - name: Validate isolated global traffic evidence tooling (no global policy execution)
+        shell: pwsh
+        run: |
+          python scripts/test-global-traffic-evidence.py
+          if ($LASTEXITCODE -ne 0) { throw 'Evidence verifier regression failed' }
+      - name: Upload compile-only isolated WFP lab tools
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SecureTunnel-Isolated-WFP-Lab-NOT-PRODUCTION
+          path: |
+            WfpIsolatedLayeredLab.exe
+            scripts/global-traffic-qualification.py
+            docs/WFP_RECOVERY_LAB.md
+          if-no-files-found: error
+          retention-days: 7

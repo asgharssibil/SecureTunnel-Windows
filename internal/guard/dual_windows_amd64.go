@@ -30,6 +30,8 @@ type DualScoped struct{
  endpoints ResolveDualEndpoint
  tunnel ResolveTunnel
  mu sync.Mutex
+ held lifecycle.Profile
+ heldEndpoint *DualEndpoint
  committed lifecycle.Profile
  committedEndpoint *DualEndpoint
  committedTunnel *Identity
@@ -89,6 +91,7 @@ func(g *DualScoped)applyChecked(ep *DualEndpoint,tunnel *Identity)error{
 func(g *DualScoped)Hold(ctx context.Context,p lifecycle.Profile)error{
  g.mu.Lock();defer g.mu.Unlock()
  if e:=ctx.Err();e!=nil{return e}
+ g.held=lifecycle.Profile{};g.heldEndpoint=nil
  g.committed=lifecycle.Profile{};g.committedEndpoint=nil;g.committedTunnel=nil
  // Block both address families before resolving any exception. Resolver is
  // required to be local/cached and must not perform unguarded DNS or network.
@@ -96,13 +99,20 @@ func(g *DualScoped)Hold(ctx context.Context,p lifecycle.Profile)error{
  if p.ID==""{return nil}
  ep,e:=g.endpoints(ctx,p);if e!=nil{return e}
  if e=ctx.Err();e!=nil{return e}
- if ep==nil{return nil}
- return g.applyChecked(ep,nil)
+ if ep!=nil{
+  if e=g.applyChecked(ep,nil);e!=nil{return e}
+  copy:=*ep;g.heldEndpoint=&copy
+ }
+ g.held=p;return nil
 }
 func(g *DualScoped)Commit(ctx context.Context,p lifecycle.Profile)error{
  g.mu.Lock();defer g.mu.Unlock()
  if e:=ctx.Err();e!=nil{return e}
- ep,e:=g.endpoints(ctx,p);if e!=nil{return e}
+ // Commit the exact physical endpoint captured after retiring the old
+ // engine. Never derive a physical exception from the new TUN routes.
+ if p.ID==""||g.held!=p{return errors.New("no matching scoped transition hold")}
+ ep:=g.heldEndpoint
+ if e:=g.call(g.verify,ep,nil);e!=nil{return e}
  tun,e:=g.tunnel(ctx,p);if e!=nil{return e}
  if e=ctx.Err();e!=nil{return e}
  if e=g.applyChecked(ep,&tun);e!=nil{return e}
@@ -125,6 +135,7 @@ func(g *DualScoped)Release(ctx context.Context)error{
  v,_,_:=syscall.SyscallN(g.remove,uintptr(unsafe.Pointer(&g.keys)));runtime.KeepAlive(g)
  if v!=0{return fmt.Errorf("native WFP release failed (0x%08x)",uint32(v))}
  if e:=g.verifyAbsentLocked();e!=nil{return e}
+ g.held=lifecycle.Profile{};g.heldEndpoint=nil
  g.committed=lifecycle.Profile{};g.committedEndpoint=nil;g.committedTunnel=nil
  return nil
 }

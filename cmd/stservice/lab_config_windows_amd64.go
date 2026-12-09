@@ -31,11 +31,17 @@ type labConfig struct{
  // isolated-VM decision. A split policy is never enabled implicitly.
  Mode lifecycle.KillMode
  SplitRoot string
+ ResolverServer netip.AddrPort
+ ResolverName string
+ ResolverSource netip.Addr
 }
 func validLabConfig(c labConfig)bool{
  if c.Version!=1||!c.TunnelDNS.IsValid()||c.TunnelDNS.IsUnspecified()||c.TunnelDNS.IsMulticast()||c.TunnelDNS.IsLoopback()||c.TunnelDNS.Is4In6()||c.TunnelDNS.Zone()!=""||!validLabHealthServer(c.HealthServer)||c.HealthName==""||len(c.HealthName)>253||strings.ContainsAny(c.HealthName," /\\:\r\n\x00"){return false}
- if c.Mode!=""&&c.Mode!=lifecycle.Strict&&c.Mode!=lifecycle.Off{return false}
+ if c.Mode!=""&&c.Mode!=lifecycle.Strict&&c.Mode!=lifecycle.Smart&&c.Mode!=lifecycle.Off{return false}
  if c.SplitRoot!=""&&c.Mode!=lifecycle.Off{return false}
+ if c.ResolverServer.IsValid()||c.ResolverName!=""||c.ResolverSource.IsValid(){
+  if !validLabHealthServer(c.ResolverServer)||!c.ResolverSource.IsValid()||c.ResolverSource.IsUnspecified()||c.ResolverSource.IsLoopback()||c.ResolverSource.IsMulticast()||c.ResolverSource.IsLinkLocalUnicast()||c.ResolverSource.Is4In6()||c.ResolverSource.Zone()!=""||c.ResolverSource.Is4()!=c.ResolverServer.Addr().Is4()||!validResolverName(c.ResolverName){return false}
+ }
  roots:=[]string{c.PlanRoot,c.SessionRoot,c.JournalRoot}
  if c.SplitRoot!=""{roots=append(roots,c.SplitRoot)}
  for i,v:=range roots{
@@ -82,6 +88,15 @@ func labRoots(c labConfig)[]string{
  return roots
 }
 func(c labConfig)killMode()lifecycle.KillMode{
- if c.Mode==lifecycle.Off{return lifecycle.Off}
+ if c.Mode==lifecycle.Off||c.Mode==lifecycle.Smart{return c.Mode}
  return lifecycle.Strict
+}
+
+func validResolverName(s string)bool{
+ if len(s)==0||len(s)>253||s!=strings.ToLower(s){return false}
+ for _,label:=range strings.Split(s,"."){
+  if len(label)==0||len(label)>63||label[0]=='-'||label[len(label)-1]=='-'{return false}
+  for _,c:=range label{if !(c>='a'&&c<='z'||c>='0'&&c<='9'||c=='-'){return false}}
+ }
+ return true
 }

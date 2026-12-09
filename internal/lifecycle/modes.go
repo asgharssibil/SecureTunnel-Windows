@@ -42,3 +42,25 @@ func(m *Manager)Shutdown()error{
 func NewDataVerifiedManager(ctx context.Context,g Guard,f Factory,timeout time.Duration,mode KillMode)(*Manager,error){
  m,e:=NewWithMode(ctx,g,f,timeout,mode);if e!=nil{return nil,e};m.requireDataPath=true;return m,nil
 }
+
+// WithIdleBootstrap serializes an administrator-approved DNS bootstrap
+// with engine start/stop and monitor recovery. It never waits behind a
+// transition, never changes a live session, and restores the previous
+// idle guard policy even on a failed/canceled lookup.
+func(m *Manager)WithIdleBootstrap(ctx context.Context,fn func(context.Context)error)error{
+ bad:=errors.New("idle bootstrap unavailable")
+ if fn==nil||ctx.Err()!=nil||!m.operation.TryLock(){return bad}
+ defer m.operation.Unlock()
+ s:=m.Status()
+ if m.current!=nil||(s.State!=Disconnected&&s.State!=Guarded){return bad}
+ if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return m.protectionFailure("BOOTSTRAP_HOLD_FAILED")}
+ lookupErr:=fn(ctx)
+ // Reestablish block-only hold before any permitted release. Cleanup
+ // is independent of request cancellation.
+ if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return m.protectionFailure("BOOTSTRAP_RESTORE_FAILED")}
+ if s.State==Disconnected&&m.mode!=Strict{
+  if e:=m.invoke(m.guard.Release);e!=nil{return m.protectionFailure("BOOTSTRAP_RELEASE_FAILED")}
+ }
+ if lookupErr!=nil||ctx.Err()!=nil{return bad}
+ return nil
+}
