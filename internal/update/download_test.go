@@ -62,3 +62,11 @@ func (t countingUpdateTransport) RoundTrip(r *http.Request)(*http.Response,error
  t.calls.Add(1)
  return nil,context.Canceled
 }
+
+func TestDownloadInstalledTagBeforeNetwork(t *testing.T){
+ pub,_,e:=ed25519.GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
+ var calls atomic.Int32
+ client:=&http.Client{Transport:countingUpdateTransport{calls:&calls}}
+ _,file,e:=downloadCandidate(context.Background(),client,"https://example.invalid/","v1.2.3","1.2.3","x64",pub,t.TempDir())
+ if e==nil||file!=""||calls.Load()!=0{t.Fatal("installed tag reached transport or returned candidate")}
+}
