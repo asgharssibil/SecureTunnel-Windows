@@ -70,3 +70,13 @@ func TestDownloadInstalledTagBeforeNetwork(t *testing.T){
  _,file,e:=downloadCandidate(context.Background(),client,"https://example.invalid/","v1.2.3","1.2.3","x64",pub,t.TempDir())
  if e==nil||file!=""||calls.Load()!=0{t.Fatal("installed tag reached transport or returned candidate")}
 }
+
+func TestDownloadOlderTagBeforeNetwork(t *testing.T){
+ pub,_,e:=ed25519.GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
+ for _,tag:=range []string{"v1.9.99","v2.0.9","v2.1.9"}{t.Run(tag,func(t *testing.T){
+  var calls atomic.Int32
+  client:=&http.Client{Transport:countingUpdateTransport{calls:&calls}}
+  _,file,e:=downloadCandidate(context.Background(),client,"https://example.invalid/",tag,"2.1.10","x64",pub,t.TempDir())
+  if e==nil||file!=""||calls.Load()!=0{t.Fatal("older tag reached transport or returned candidate")}
+ })}
+}

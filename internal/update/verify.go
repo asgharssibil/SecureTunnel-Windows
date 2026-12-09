@@ -13,13 +13,17 @@ func version(s string)([3]uint64,bool){
  var v [3]uint64;p:=strings.Split(s,".");if len(p)!=3{return v,false}
  for i,s:=range p{n,e:=strconv.ParseUint(s,10,32);if e!=nil||strconv.FormatUint(n,10)!=s{return v,false};v[i]=n};return v,true
 }
+func newerVersion(a,b [3]uint64)bool{
+ for i:=0;i<3;i++{if a[i]!=b[i]{return a[i]>b[i]}}
+ return false
+}
 func VerifyManifest(raw,sig []byte,key ed25519.PublicKey,installed,arch string)(Manifest,error){
  bad:=errors.New("untrusted or incompatible update manifest")
  if len(raw)>65536||len(key)!=ed25519.PublicKeySize||!ed25519.Verify(key,raw,sig){return Manifest{},bad}
  var m Manifest;d:=json.NewDecoder(strings.NewReader(string(raw)));d.DisallowUnknownFields()
  if d.Decode(&m)!=nil||d.Decode(new(any))!=io.EOF{return Manifest{},bad}
  a,ok:=version(m.Version);b,ok2:=version(installed);if !ok||!ok2{return Manifest{},bad}
- newer:=false;for i:=0;i<3;i++{if a[i]!=b[i]{newer=a[i]>b[i];break}}
+ newer:=newerVersion(a,b)
  if !newer||m.Architecture!=arch||(arch!="x64"&&arch!="arm64")||m.Filename!="SecureTunnel-Windows-"+m.Version+"-"+arch+".exe"||m.Size<=0||m.Size>1<<30{return Manifest{},bad}
  h,e:=hex.DecodeString(m.SHA256);if e!=nil||len(h)!=sha256.Size{return Manifest{},bad}
  return m,nil

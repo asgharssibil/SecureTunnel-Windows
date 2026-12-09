@@ -47,11 +47,10 @@ func openAsset(ctx context.Context,c *http.Client,uri string)(io.ReadCloser,erro
 func downloadCandidate(ctx context.Context,c *http.Client,base,tag,installed,arch string,key ed25519.PublicKey,root string)(Manifest,string,error){
  fail:=func()(Manifest,string,error){return Manifest{},"",errDownload}
  if !strings.HasPrefix(tag,"v")||len(tag)>40||len(key)!=ed25519.PublicKeySize||!filepath.IsAbs(root)||filepath.Clean(root)!=root||(arch!="x64"&&arch!="arm64"){return fail()}
- if _,ok:=version(tag[1:]);!ok{return fail()}
- if _,ok:=version(installed);!ok{return fail()}
- // Reject the installed tag before any network access; the signed manifest
- // still independently enforces the full version ordering.
- if tag[1:]==installed{return fail()}
+ candidate,ok:=version(tag[1:]);current,ok2:=version(installed)
+ // Reject equal and older versions before network access. The signed
+ // manifest independently enforces the same ordering.
+ if !ok||!ok2||!newerVersion(candidate,current){return fail()}
  if ctx.Err()!=nil{return fail()}
  info,e:=os.Lstat(root);if e!=nil||!info.IsDir()||info.Mode()&os.ModeSymlink!=0{return fail()}
  prefix:=base+tag+"/"
