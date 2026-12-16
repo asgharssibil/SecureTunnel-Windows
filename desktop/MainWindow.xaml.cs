@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 namespace SecureTunnel.Desktop;
 public partial class MainWindow : Window
 {
@@ -137,6 +138,28 @@ public partial class MainWindow : Window
         if(MessageBox.Show("VPN protection is not active. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         var url=SubscriptionUrl.Password;SubscriptionUrl.Clear();
         await ProfilesAsync("fetch",url);
+    }
+    private void VmBrowseClick(object sender,RoutedEventArgs e){
+        var d=new Microsoft.Win32.OpenFileDialog{Title="Select a Windows ISO",Filter="ISO images (*.iso)|*.iso",CheckFileExists=true};
+        if(d.ShowDialog(this)==true)VmIso.Text=d.FileName;
+    }
+    private void VmCreateClick(object sender,RoutedEventArgs e){
+        var name=VmName.Text.Trim();
+        var iso=VmIso.Text.Trim();
+        if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")){VmStatus.Text="Use 1-63 letters, digits, space, dot, underscore or hyphen for the name.";return;}
+        if(iso.Length==0||iso.Contains('"')||!iso.EndsWith(".iso",StringComparison.OrdinalIgnoreCase)||!File.Exists(iso)){VmStatus.Text="Choose an existing .iso file.";return;}
+        var script=Path.Combine(AppContext.BaseDirectory,"tools","vm-isolation","New-AgentVM.ps1");
+        if(!File.Exists(script)){VmStatus.Text="New-AgentVM.ps1 is missing from the application folder.";return;}
+        var role=VmRole.SelectedIndex==1?"Lab":"Agent";
+        if(MessageBox.Show(this,$"Windows will ask for administrator permission, then a PowerShell window creates VM '{name}' ({role}) with a Hyper-V switch change. Nothing is downloaded and Windows inside the VM is not installed for you. Continue?","Create virtual machine",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        try{
+            var psi=new System.Diagnostics.ProcessStartInfo{
+                FileName=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
+                Arguments=$"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Action Create -Name \"{name}\" -Role {role} -IsoPath \"{iso}\" -Pause",
+                UseShellExecute=true,Verb="runas"};
+            System.Diagnostics.Process.Start(psi);
+            VmStatus.Text="Started in an administrator PowerShell window. Follow its messages; this app does not see the result.";
+        }catch(System.ComponentModel.Win32Exception){VmStatus.Text="Administrator permission was declined; nothing was changed.";}
     }
     private async void DeleteClick(object sender,RoutedEventArgs e){
         if(profilesBusy||busy||serviceBusy||ProfilesList.SelectedItem is not ProfileItem p)return;

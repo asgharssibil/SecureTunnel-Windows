@@ -20,6 +20,10 @@ This tree has no system-wide Kill Switch yet (see `KNOWN_ISSUES.md`): the guard 
 
 In the VM: static address, no gateway, no DNS server, applications pointed at the proxy. An application that ignores the proxy then has no connectivity, which is the intended failure mode.
 
+## Creating the VM from the app
+
+The desktop app has a **Virtual machine** tab: choose a name, a role and a Windows ISO **that you provide**, then "Create VM". Windows shows its administrator prompt (UAC) and an elevated PowerShell window runs `tools/vm-isolation/New-AgentVM.ps1`; the app itself and the service stay unelevated and the service is not involved. The script (Create / Checkpoint / Remove) makes a Generation 2 VM with Secure Boot and a virtual TPM, attaches your ISO, and for role *Agent* first runs `Manage-AgentNetwork.ps1` so the VM sits on the isolated switch; role *Lab* creates the VM with no network. It does not download or install Windows and supplies no licence key. After installing Windows, take the pre-test checkpoint with `New-AgentVM.ps1 -Action Checkpoint -Name <name>` (required by `docs/WFP_RECOVERY_LAB.md`). Requires Windows Pro/Enterprise/Education with Hyper-V enabled. Neither the script nor the GUI button has been run on Windows; CI only parses the script and compiles the GUI.
+
 ## Not verified / not covered
 
 - The script has never been executed; CI only parses it. The Hyper-V extended-ACL cmdlets, weight ordering and `bind_interface` behaviour are assumptions.
