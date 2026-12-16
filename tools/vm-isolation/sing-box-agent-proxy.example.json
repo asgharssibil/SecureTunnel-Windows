@@ -1,0 +1,21 @@
+{
+  "log": { "level": "warn" },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "agent-in",
+      "listen": "10.77.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "via-tunnel",
+      "bind_interface": "REPLACE-WITH-TUNNEL-ADAPTER-NAME"
+    }
+  ],
+  "route": {
+    "final": "via-tunnel"
+  }
+}
