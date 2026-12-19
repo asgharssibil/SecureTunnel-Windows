@@ -2,7 +2,7 @@ SECURETUNNEL WINDOWS — DEVELOPMENT BUILD ONLY
 
 This bundle is an intermediate CI artifact, NOT the final installer.
 The desktop and service intentionally do not permit production VPN connections.
-The separately tested DEVELOPMENT-Setup EXE may install only the status service in Program Files. Do not manually register this ZIP's service or activate global WFP policies.
+The separately tested DEVELOPMENT-Setup EXE installs the status service in Program Files. On Windows Pro/Enterprise/Education it also offers to turn on the Windows Hyper-V feature (ticked by default, needs a restart). The bundle contains tools/vm-isolation scripts that, when you run them from the Virtual machine tab (administrator permission), create a Hyper-V virtual machine and change Hyper-V network settings. None of this has been run on real Windows. Do not manually register this ZIP's service or activate global WFP policies.
 The manifest records integrity hashes, not publisher authentication.
 No stable release or signed updater is authorized.
 

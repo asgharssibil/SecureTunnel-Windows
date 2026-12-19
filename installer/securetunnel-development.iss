@@ -25,10 +25,58 @@ RestartApplications=no
 UsePreviousAppDir=no
 [Files]
 Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+[Tasks]
+; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
+; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.
+Name: "hyperv"; Description: "Turn on Hyper-V (needed to create the isolated virtual machine; Windows asks you to restart afterwards)"; Check: HyperVCanBeEnabled
 [Icons]
 Name: "{group}\SecureTunnel Development"; Filename: "{app}\SecureTunnel.Desktop.exe"
 Name: "{group}\Uninstall SecureTunnel Development"; Filename: "{uninstallexe}"
 [Code]
+var
+  RestartWanted: Boolean;
+
+function EditionStartsWith(const Prefix: String): Boolean;
+var
+  Edition: String;
+begin
+  Result := RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'EditionID', Edition) and (Pos(Prefix, Edition) = 1);
+end;
+
+function IsHyperVEdition: Boolean;
+begin
+  // Home editions (Core*) do not include Hyper-V.
+  Result := EditionStartsWith('Professional') or EditionStartsWith('Enterprise') or EditionStartsWith('Education') or EditionStartsWith('IoTEnterprise');
+end;
+
+function HyperVInstalled: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\vmms');
+end;
+
+function HyperVCanBeEnabled: Boolean;
+begin
+  Result := IsHyperVEdition and (not HyperVInstalled) and ((not WizardSilent) or (ExpandConstant('{param:EnableHyperV|0}') = '1'));
+end;
+
+procedure EnableHyperV;
+var
+  Code: Integer;
+begin
+  Log('Turning on the Hyper-V Windows feature with DISM');
+  if not Exec(ExpandConstant('{sys}\dism.exe'), '/online /enable-feature /featurename:Microsoft-Hyper-V-All /all /norestart', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    SuppressibleMsgBox('Hyper-V could not be turned on (DISM did not start). The app is installed; you can turn on Hyper-V later in Windows Features.', mbError, MB_OK, IDOK)
+  else if (Code = 0) or (Code = 3010) then
+    RestartWanted := True
+  else
+    SuppressibleMsgBox('Hyper-V could not be turned on (DISM exit code ' + IntToStr(Code) + '). The app is installed; you can turn on Hyper-V later in Windows Features.', mbError, MB_OK, IDOK);
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := RestartWanted;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
@@ -50,6 +98,8 @@ begin
       RaiseException('Development status service could not be registered.')
     else if Code <> 0 then
       RaiseException('Development status service rejected registration. Existing services were not overwritten.');
+    if WizardIsTaskSelected('hyperv') then
+      EnableHyperV;
   end;
 end;
 
