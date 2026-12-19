@@ -119,6 +119,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $script:CreatedVm = $null
+$script:AnswerIso = $null
 
 function Complete-Script([int]$Code) {
     if ($Pause) { [void](Read-Host 'Press Enter to close this window') }
@@ -470,8 +471,10 @@ try {
             $answerIsoPath = Join-Path (Join-Path $vmPath $Name) "$Name-answer.iso"
             if (Test-Path -LiteralPath $diskPath) { throw "Disk already exists: $diskPath" }
             if (Test-Path -LiteralPath $answerIsoPath) { throw "File already exists: $answerIsoPath" }
-            $free = (Get-Item -LiteralPath $vmPath).PSDrive.Free
-            if ($free -lt ([int64]$DiskGB * 1GB)) { throw "Not enough free space in $vmPath for a $DiskGB GB disk." }
+            $psDrive = (Get-Item -LiteralPath $vmPath).PSDrive
+            if ($psDrive -and $null -ne $psDrive.Free -and $psDrive.Free -lt ([int64]$DiskGB * 1GB)) {
+                throw "Not enough free space in $vmPath: the virtual disk may grow to $DiskGB GB."
+            }
 
             Write-Host "About to create VM '$Name' ($Role): $MemoryGB GB RAM, $CpuCount CPU, $DiskGB GB disk at $diskPath"
             if ($Role -eq 'Agent') { Write-Host "Network: isolated switch '$SwitchName' (no NAT, host-only proxy address $HostAddress`:$ProxyPort)." }
@@ -505,6 +508,7 @@ try {
                 $firstLogon = New-FirstLogonScript -Network ($Role -eq 'Agent')
                 New-AnswerIso -Path $answerIsoPath -AnswerXml $answerXml -FirstLogon $firstLogon
                 Add-VMDvdDrive -VM $vm -Path $answerIsoPath
+                $script:AnswerIso = $answerIsoPath
             }
 
             if ($Role -eq 'Agent') {
@@ -535,6 +539,16 @@ try {
                     Write-Host ''
                     Write-Host "The installation did not report completion within $InstallTimeoutMinutes minutes." -ForegroundColor Yellow
                     Write-Host "Check the VM console. The install media is still attached. The file $answerIsoPath contains the generated password: delete it once Windows is installed." -ForegroundColor Yellow
+                    Complete-Script 3
+                }
+
+                # A VM that was merely switched off must not be mistaken for a finished install:
+                # an installed Windows needs well over 4 GB on the virtual disk.
+                $vhdInfo = Get-VHD -Path $diskPath
+                if ($vhdInfo.FileSize -lt 4GB) {
+                    Write-Host ''
+                    Write-Host "The VM is off but its disk holds only $([math]::Round($vhdInfo.FileSize / 1MB)) MB, so Windows does not look installed." -ForegroundColor Yellow
+                    Write-Host "Nothing was cleaned up. Start the VM again and watch its console. Delete $answerIsoPath yourself when you are done (it contains the generated password)." -ForegroundColor Yellow
                     Complete-Script 3
                 }
 
@@ -585,6 +599,9 @@ catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
     if ($script:CreatedVm) {
         Write-Host "A partly created VM named '$($script:CreatedVm)' may exist. Remove it with:  New-AgentVM.ps1 -Action Remove -Name `"$($script:CreatedVm)`" -DeleteDisk" -ForegroundColor Yellow
+    }
+    if ($script:AnswerIso -and (Test-Path -LiteralPath $script:AnswerIso)) {
+        Write-Host "Also delete $($script:AnswerIso) once the VM is no longer using it: it contains the generated password." -ForegroundColor Yellow
     }
     Complete-Script 1
 }

@@ -1,6 +1,6 @@
 # Virtual machine isolation (design note and helper script)
 
-Status: **design note plus an unverified helper script. Nothing here has been run on Windows.**
+Status: **design note plus unverified helper scripts, an installer task and a GUI tab. Nothing here has been run on Windows.**
 
 This tree has no system-wide Kill Switch yet (see `KNOWN_ISSUES.md`): the guard is executable-scoped. A VM that reaches the internet *through* the host (Hyper-V Default Switch, an Internal switch with NAT/ICS, WSL2) is forwarded by the host, so even a future host-originated Kill Switch (WFP ALE connect layers) would not see its packets. Do not expect any host firewall rule in this repository to stop a VM today.
 
@@ -46,7 +46,25 @@ Nothing in this section has been run on Windows. CI parses the scripts and compi
 
 ## Manual checks (not yet run)
 
-- Run the script with `-WhatIf`, then Setup, Verify (all PASS), Remove.
+There is no recorded result for any item below. Record each one as pass, fail or not tried, with the Windows edition and ISO used.
+
+**Installer**
+
+- On a Windows Pro PC without Hyper-V: install with "Turn on Hyper-V" ticked. Setup must ask for a restart, and after it the Virtual machine tab must show "Hyper-V: ready".
+- With Hyper-V already on, or on a Home edition, the option must not be shown. A silent install (`/VERYSILENT`) must not turn Hyper-V on; adding `/EnableHyperV=1` must.
+- Uninstalling must leave Hyper-V and existing VMs alone.
+
+**Automatic install (`-Unattended`)**
+
+- Create the VM from a consumer Windows 11 ISO and from an Enterprise Evaluation ISO, and once from a Windows 10 ISO. Note every screen that still waits for input (product key, language, account, region).
+- Cancel the administrator prompt: the app must say so and nothing must be created. Close the PowerShell window in the middle of the install and note what is left (VM, disk, `<name>-answer.iso` with the password); `-Action Remove -DeleteDisk` must clean up.
+- At the end: the VM shows the desktop as `agent`, the password was printed once, both DVD drives are gone, `<name>-answer.iso` is deleted and a `clean install` checkpoint exists. For role Lab the checkpoint is `pre-test` and the adapter is not connected.
+- In the VM: `ipconfig` shows `10.77.0.2/24`, no default gateway, no DNS server, IPv6 off. `netsh winhttp show proxy` and Internet Options show `10.77.0.1:7890`. `C:\Windows\Temp\securetunnel-firstlogon.log` exists and shows no error.
+- A VM that is switched off by hand during Setup must not be reported as finished (the script checks the disk size).
+
+**Isolation**
+
+- Run `Manage-AgentNetwork.ps1` with `-WhatIf`, then Setup, Verify (all PASS), Remove.
 - Confirm the ACLs allow only the host address (the VM cannot reach another LAN host or the internet directly).
 - With the proxy running and the VPN stopped, the VM has no connectivity (capture on the physical adapter).
 - DNS from the VM during connect, steady state and VPN failure.

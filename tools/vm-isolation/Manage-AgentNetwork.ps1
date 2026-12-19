@@ -8,8 +8,8 @@
 
 .DESCRIPTION
     Status: UNVERIFIED. This script has never been run (the authoring session had
-    no Windows and no PowerShell). Read it, run it first with -WhatIf, and run the
-    checks T21-T26 in TEST_REPORT.md before relying on it.
+    no Windows and no PowerShell). Read it, run it first with -WhatIf, and work
+    through the manual checks in docs/VM_ISOLATION.md before relying on it.
 
     What "Setup" does:
       1. Creates an Internal virtual switch (host-only, no physical NIC bound).
@@ -234,8 +234,8 @@ function Invoke-Setup {
     Write-Host "Done. Next steps (manual):"
     Write-Host "  1. In the VM: static IPv4 $VMAddress/$PrefixLength, NO gateway, NO DNS server; point applications at the proxy $HostAddress`:$ProxyPort."
     Write-Host "  2. On the host: run the proxy bound to $HostAddress`:$ProxyPort whose outbound traffic can only use the VPN adapter (see sing-box-agent-proxy.example.json)."
-    Write-Host "  3. SecureTunnel > Settings > Virtual machines: choose 'Always' and list: $HostAlias (second layer, unverified)."
-    Write-Host "  4. Run:  .\Manage-AgentNetwork.ps1 -Action Verify$(if ($VMName) { " -VMName $VMName" })  and then the manual checks T21-T26."
+    Write-Host "  3. This tree has no system-wide Kill Switch (see docs/VM_ISOLATION.md): isolation here rests on this switch design and the port ACLs only."
+    Write-Host "  4. Run:  .\Manage-AgentNetwork.ps1 -Action Verify$(if ($VMName) { " -VMName $VMName" })  and then the manual checks in docs/VM_ISOLATION.md."
 }
 
 function Invoke-VMSetup {
@@ -324,7 +324,7 @@ function Invoke-Verify {
 
     $r | Format-Table Result, Check, Detail -AutoSize -Wrap | Out-Host
     Write-Host 'These checks inspect configuration only. They do not prove that the VM cannot reach the internet.'
-    Write-Host 'Run the manual checks T21-T26 (TEST_REPORT.md): stop the VPN, kill the engine, and watch the physical adapter.'
+    Write-Host 'Run the manual checks in docs/VM_ISOLATION.md: stop the VPN, kill the engine, and watch the physical adapter.'
     if ($r | Where-Object { $_.Result -eq 'FAIL' }) { exit 1 }
 }
 
