@@ -62,9 +62,14 @@
         </StackPanel>
       </TabItem>
       <TabItem Header="Virtual machine">
+       <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#1A2632">
         <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
           <TextBlock Text="Create an isolated virtual machine" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
-          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM from a Windows ISO that you provide. Windows is not downloaded and not installed for you. Requires Windows Pro/Enterprise/Education with Hyper-V enabled. Windows asks for administrator permission (this window itself stays unelevated). Isolation is NOT verified."/>
+          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM and, with the box below ticked, installs Windows in it by itself. You need a Windows 10 or 11 ISO (a free download from Microsoft; Windows cannot be included in this app). Requires Windows Pro/Enterprise/Education with Hyper-V turned on. Windows asks for administrator permission once (this window itself stays unelevated). Isolation is NOT verified, and the VM has no internet until a host proxy exists."/>
+          <DockPanel Margin="0,0,0,10">
+            <Button Content="Check again" DockPanel.Dock="Right" Click="VmRefreshClick" Margin="8,0,0,0"/>
+            <TextBlock x:Name="VmHyperV" Text="Hyper-V: checking..." TextWrapping="Wrap" VerticalAlignment="Center"/>
+          </DockPanel>
           <TextBlock Text="VM name"/>
           <TextBox x:Name="VmName" Text="AgentVM" MaxLength="63" Margin="0,2,0,8"/>
           <TextBlock Text="Role"/>
@@ -73,13 +78,16 @@
             <ComboBoxItem Content="Lab (no network; for Kill Switch lab tests)"/>
           </ComboBox>
           <TextBlock Text="Windows ISO file"/>
-          <DockPanel Margin="0,2,0,8">
+          <DockPanel Margin="0,2,0,4">
             <Button Content="Browse..." DockPanel.Dock="Right" Click="VmBrowseClick" Margin="8,0,0,0"/>
             <TextBox x:Name="VmIso" IsReadOnly="True"/>
           </DockPanel>
-          <Button Content="Create VM (administrator permission)" Click="VmCreateClick"/>
+          <Button Content="Get Windows ISO (opens Microsoft's website)" Click="VmGetIsoClick" HorizontalAlignment="Left"/>
+          <CheckBox x:Name="VmAuto" IsChecked="True" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (recommended; takes 20 to 40 minutes)"/>
+          <Button x:Name="VmCreate" Content="Create VM (administrator permission)" Click="VmCreateClick"/>
           <TextBlock x:Name="VmStatus" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel>
+       </ScrollViewer>
       </TabItem>
       <TabItem Header="Updates">
         <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
