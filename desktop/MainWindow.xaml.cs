@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
 namespace SecureTunnel.Desktop;
 public partial class MainWindow : Window
 {
@@ -22,6 +23,7 @@ public partial class MainWindow : Window
             if(Environment.GetCommandLineArgs().Contains("--isolated-lab",StringComparer.Ordinal)){
                 labConsent=MessageBox.Show("Only use this mode in a disposable isolated VM with independent recovery. System-wide VPN protection is NOT verified. Enable experimental controls?","Isolated laboratory mode",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
             }
+            VmCheckAsync();
             await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start();
         };
         Closed += (_,_)=>statusTimer.Stop();
@@ -137,6 +139,76 @@ public partial class MainWindow : Window
         if(MessageBox.Show("VPN protection is not active. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         var url=SubscriptionUrl.Password;SubscriptionUrl.Clear();
         await ProfilesAsync("fetch",url);
+    }
+    // "running", "stopped" (installed, not running: restart or firmware virtualization needed),
+    // "missing" (Hyper-V not installed) or "unknown". Unelevated: only reads the registry and
+    // queries the service state.
+    private static string HyperVState(){
+        try{
+            using var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\vmms");
+            if(key==null)return "missing";
+            var psi=new System.Diagnostics.ProcessStartInfo{
+                FileName=Path.Combine(Environment.SystemDirectory,"sc.exe"),Arguments="query vmms",
+                UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true};
+            using var p=System.Diagnostics.Process.Start(psi);
+            if(p==null)return "unknown";
+            var output=p.StandardOutput.ReadToEnd();
+            if(!p.WaitForExit(3000)){try{p.Kill();}catch{}return "unknown";}
+            return output.Contains("RUNNING",StringComparison.Ordinal)?"running":"stopped";
+        }catch{return "unknown";}
+    }
+    private async void VmCheckAsync(){
+        var state=await Task.Run(HyperVState);
+        VmHyperV.Text=state switch{
+            "running"=>"Hyper-V: ready.",
+            "stopped"=>"Hyper-V: installed but not running. Restart Windows once. If it still does not start, turn on virtualization (Intel VT-x or AMD-V) in the PC firmware settings.",
+            "missing"=>"Hyper-V: not installed. It needs Windows Pro, Enterprise or Education. Run the SecureTunnel installer again with \"Turn on Hyper-V\" ticked, then restart Windows.",
+            _=>"Hyper-V: status unknown (the script will check again)."};
+        VmCreate.IsEnabled=state=="running"||state=="unknown";
+        VmDetectIso();
+    }
+    private void VmRefreshClick(object sender,RoutedEventArgs e)=>VmCheckAsync();
+    private void VmDetectIso(){
+        if(VmIso.Text.Length>0)return;
+        try{
+            var downloads=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
+            if(!Directory.Exists(downloads))return;
+            var found=Directory.EnumerateFiles(downloads,"*.iso")
+                .Where(f=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(f),@"^Win(dows)?[ _-]?(10|11)",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                .Take(2).ToList();
+            if(found.Count==1){VmIso.Text=found[0];VmStatus.Text="Found a Windows ISO in your Downloads folder. Check that it is the one you want.";}
+        }catch{}
+    }
+    private void VmGetIsoClick(object sender,RoutedEventArgs e){
+        const string page="https://www.microsoft.com/en-us/software-download/windows11";
+        try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo{FileName=page,UseShellExecute=true});}
+        catch{VmStatus.Text="Could not open the browser. Open "+page+" yourself.";}
+    }
+    private void VmBrowseClick(object sender,RoutedEventArgs e){
+        var d=new Microsoft.Win32.OpenFileDialog{Title="Select a Windows ISO",Filter="ISO images (*.iso)|*.iso",CheckFileExists=true};
+        if(d.ShowDialog(this)==true)VmIso.Text=d.FileName;
+    }
+    private void VmCreateClick(object sender,RoutedEventArgs e){
+        var name=VmName.Text.Trim();
+        var iso=VmIso.Text.Trim();
+        if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")){VmStatus.Text="Use 1-63 letters, digits, space, dot, underscore or hyphen for the name.";return;}
+        if(iso.Length==0||iso.Contains('"')||!iso.EndsWith(".iso",StringComparison.OrdinalIgnoreCase)||!File.Exists(iso)){VmStatus.Text="Choose an existing .iso file.";return;}
+        var script=Path.Combine(AppContext.BaseDirectory,"tools","vm-isolation","New-AgentVM.ps1");
+        if(!File.Exists(script)){VmStatus.Text="New-AgentVM.ps1 is missing from the application folder.";return;}
+        var role=VmRole.SelectedIndex==1?"Lab":"Agent";
+        var auto=VmAuto.IsChecked==true;
+        var prompt=auto
+            ?$"Windows will ask for administrator permission, then a PowerShell window creates VM '{name}' ({role}), changes Hyper-V network settings on this PC and installs Windows inside the VM by itself (20 to 40 minutes; keep the window open). Windows in the VM is not activated. Continue?"
+            :$"Windows will ask for administrator permission, then a PowerShell window creates VM '{name}' ({role}) with a Hyper-V switch change. Windows inside the VM is not installed for you. Continue?";
+        if(MessageBox.Show(this,prompt,"Create virtual machine",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        try{
+            var psi=new System.Diagnostics.ProcessStartInfo{
+                FileName=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
+                Arguments=$"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Action Create -Name \"{name}\" -Role {role} -IsoPath \"{iso}\"{(auto?" -Unattended":"")} -Force -Pause",
+                UseShellExecute=true,Verb="runas"};
+            System.Diagnostics.Process.Start(psi);
+            VmStatus.Text="Started in an administrator PowerShell window. Follow its messages; this app does not see the result.";
+        }catch(System.ComponentModel.Win32Exception){VmStatus.Text="Administrator permission was declined; nothing was changed.";}
     }
     private async void DeleteClick(object sender,RoutedEventArgs e){
         if(profilesBusy||busy||serviceBusy||ProfilesList.SelectedItem is not ProfileItem p)return;

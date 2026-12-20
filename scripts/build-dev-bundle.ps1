@@ -57,6 +57,8 @@ Copy-Item scripts/patch-awg-core.py (Join-Path $notice 'patch-awg-core.py')
 # Distribution/license review and corresponding-source availability are
 # still required before shipping. This is a restricted CI artifact.
 Copy-Item installer/DEVELOPMENT_README.txt (Join-Path $out 'README.txt')
+# Unverified VM helper scripts (user-initiated, run elevated by the user; not run by CI or the service).
+Copy-Item -Recurse -LiteralPath tools/vm-isolation -Destination (Join-Path $out 'tools/vm-isolation')
 $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw 'Cannot determine source revision' }
 $files = @(Get-ChildItem -LiteralPath $out -Recurse -File | Sort-Object FullName | ForEach-Object {

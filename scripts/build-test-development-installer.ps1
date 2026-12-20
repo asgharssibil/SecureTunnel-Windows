@@ -11,7 +11,7 @@ $setup = (Resolve-Path .\installer-output\SecureTunnel-Windows-x64-DEVELOPMENT-S
 $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-') -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Preview install failed: $($p.ExitCode)" }
 try {
-  foreach ($n in @('SecureTunnel.Desktop.exe','SecureTunnel.Service.exe','SecureTunnel.Profiles.exe','manifest.json','unins000.exe')) {
+  foreach ($n in @('SecureTunnel.Desktop.exe','SecureTunnel.Service.exe','SecureTunnel.Profiles.exe','manifest.json','unins000.exe','tools\vm-isolation\New-AgentVM.ps1','tools\vm-isolation\Manage-AgentNetwork.ps1')) {
     if (!(Test-Path -LiteralPath (Join-Path $root $n) -PathType Leaf)) { throw "Installed file absent: $n" }
   }
   $s = Get-Service -Name $serviceName
