@@ -473,7 +473,7 @@ try {
             if (Test-Path -LiteralPath $answerIsoPath) { throw "File already exists: $answerIsoPath" }
             $psDrive = (Get-Item -LiteralPath $vmPath).PSDrive
             if ($psDrive -and $null -ne $psDrive.Free -and $psDrive.Free -lt ([int64]$DiskGB * 1GB)) {
-                throw "Not enough free space in $vmPath: the virtual disk may grow to $DiskGB GB."
+                throw "Not enough free space in $($vmPath): the virtual disk may grow to $DiskGB GB."
             }
 
             Write-Host "About to create VM '$Name' ($Role): $MemoryGB GB RAM, $CpuCount CPU, $DiskGB GB disk at $diskPath"
