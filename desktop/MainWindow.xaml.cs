@@ -204,7 +204,7 @@ public partial class MainWindow : Window
         try{
             var psi=new System.Diagnostics.ProcessStartInfo{
                 FileName=Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe"),
-                Arguments=$"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Action Create -Name \"{name}\" -Role {role} -IsoPath \"{iso}\"{(auto?" -Unattended":"")} -Pause",
+                Arguments=$"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Action Create -Name \"{name}\" -Role {role} -IsoPath \"{iso}\"{(auto?" -Unattended":"")} -Force -Pause",
                 UseShellExecute=true,Verb="runas"};
             System.Diagnostics.Process.Start(psi);
             VmStatus.Text="Started in an administrator PowerShell window. Follow its messages; this app does not see the result.";
