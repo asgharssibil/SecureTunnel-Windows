@@ -26,5 +26,14 @@ jobs:
           github-token: ${{ github.token }}
           path: dot-setup
       - name: Original automatic Windows installation and actual Claude Desktop offline VM checks
-        shell: pwsh
-        run: ./scripts/dot-claude-windows-lab.ps1
+        shell: powershell
+        run: |
+          # Run in the same Windows PowerShell edition used by the shipped VM script.
+          # Avoid inheriting PowerShell 7 module paths into a Windows PowerShell child.
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+          Write-Host 'PASS native Windows PowerShell child security module preflight'
+          ./scripts/dot-claude-windows-lab.ps1
