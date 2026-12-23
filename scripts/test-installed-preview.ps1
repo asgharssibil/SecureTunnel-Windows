@@ -55,18 +55,6 @@ try{
     $r=Call-Control status
     if (!$r.routePreview -or $r.canConnect -or $r.state -ne 'Disconnected' -or $r.protection -ne 'Unverified') {throw 'Unexpected installed capabilities'}
     Write-Output 'PASS optional native SCM preview installed, no global protection advertised'
-    $app=Start-Process -FilePath (Join-Path $Root 'SecureTunnel.Desktop.exe') -PassThru
-    try {
-        $limit=(Get-Date).AddSeconds(25)
-        do {
-            Start-Sleep -Milliseconds 500
-            $app.Refresh()
-            if ($app.HasExited) { throw 'Desktop exited during startup' }
-        } while (!$app.MainWindowHandle -and (Get-Date) -lt $limit)
-        if (!$app.MainWindowHandle -or $app.MainWindowTitle -notlike 'SecureTunnel*' -or !$app.Responding) { throw 'Desktop did not show a responsive window' }
-        Write-Output 'PASS installed desktop window opened and responded'
-        if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Desktop did not close normally' }
-    } finally { if (!$app.HasExited) { $app.Kill() }; $app.Dispose() }
     $id=[guid]::NewGuid().ToString('N')
     if ((Call-Control connect $id).errorCode -ne 'PROFILE_UNAVAILABLE') {throw 'Unknown profile accepted'}
     Add-Fixture 'WireGuard' $id '1'
@@ -101,6 +89,23 @@ try{
     $null=Wait-State Disconnected
     if (@(Get-ChildItem (Join-Path $Root WorkerSessions) -Force).Count) {throw 'Staging not empty'}
     Write-Output 'PASS manual release, worker staging empty'
+    $app=Start-Process -FilePath (Join-Path $Root 'SecureTunnel.Desktop.exe') -PassThru
+    try {
+        $limit=(Get-Date).AddSeconds(40)
+        do {
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            if ($app.HasExited) { throw "Desktop exited during startup ($($app.ExitCode))" }
+            # A zero IntPtr is still a non-null object in PowerShell. A
+            # transient splash window may also appear before MainWindow.
+            $hwnd=$app.MainWindowHandle.ToInt64()
+            $ready=$hwnd -ne 0 -and $app.MainWindowTitle -like 'SecureTunnel*' -and $app.Responding
+        } while (!$ready -and (Get-Date) -lt $limit)
+        if (!$ready) { throw "Desktop readiness timeout, handle $hwnd, title '$($app.MainWindowTitle)', responding $($app.Responding)" }
+        Write-Output "PASS installed desktop window opened and responded ($($app.MainWindowTitle))"
+        if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Desktop did not close normally' }
+    } finally { if (!$app.HasExited) { $app.Kill() }; $app.Dispose() }
+
 }finally{
     $p=Start-Process (Join-Path $Root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
     if ($p.ExitCode -ne 0) {throw 'Native uninstall failed'}
