@@ -1,0 +1,67 @@
+name: Disposable external VLESS VM internet lab (Dot)
+on:
+  push:
+    branches:
+      - 'dot/vless-internet-lab-20261224'
+    paths:
+      - '.github/workflows/dot-vless-vm-internet-lab.yml'
+      - 'scripts/dot-vless-vm-internet-lab.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build disposable guest fixture from verified Ubuntu image
+        run: bash scripts/dot-vm-fixture.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dot-vless-guest
+          path: |
+            dot-fixture/guest.vhdx
+            dot-fixture/agent.iso
+          retention-days: 1
+          if-no-files-found: error
+  windows-lab:
+    needs: guest-fixtures
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Generate one-time encryption key
+        shell: pwsh
+        run: ./scripts/dot-vless-vm-internet-lab.ps1 -Phase Key
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dot-vless-one-time-public-key
+          path: ${{ runner.temp }}/dot-vless-${{ github.run_id }}-${{ github.run_attempt }}/public.pem
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dot-vless-guest
+          path: dot-fixture
+      - name: Fetch exact original installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51420429785
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Check actual Agent VM with external VLESS public egress
+        shell: pwsh
+        env:
+          DOT_READ_TOKEN: ${{ github.token }}
+        run: ./scripts/dot-vless-vm-internet-lab.ps1 -Phase Test
+      - name: Remove one-time runner keys even on failure
+        if: always()
+        shell: pwsh
+        run: ./scripts/dot-vless-vm-internet-lab.ps1 -Phase Cleanup
