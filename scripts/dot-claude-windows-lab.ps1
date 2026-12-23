@@ -1,78 +1,6 @@
-param([ValidateSet('Key','Test','Cleanup')][string]$Phase='Test')
+# Test-only: no VPN credential, no public proxy egress. Actual Windows unattended install and Claude offline isolation.
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
-$kd=Join-Path $env:RUNNER_TEMP "dot-claude-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
-$priv=Join-Path $kd 'private.xml'
-$pub=Join-Path $kd 'public.pem'
-if ($Phase -eq 'Key') {
-    New-Item -ItemType Directory -Path $kd | Out-Null
-    $rsa=[Security.Cryptography.RSA]::Create();$rsa.KeySize=4096
-    try {
-        [IO.File]::WriteAllText($priv,$rsa.ToXmlString($true))
-        [IO.File]::WriteAllText($pub,$rsa.ExportSubjectPublicKeyInfoPem())
-    } finally {$rsa.Dispose()}
-    Write-Output 'PASS ephemeral public key generated; private key retained only in temporary runner'
-    exit 0
-}
-if ($Phase -eq 'Cleanup') {
-    if (Test-Path -LiteralPath $kd) {Remove-Item -LiteralPath $kd -Recurse -Force}
-    Write-Output 'PASS runner temporary key directory removed'
-    exit 0
-}
-function Receive-Config {
-    $token=$env:DOT_READ_TOKEN
-    Remove-Item Env:DOT_READ_TOKEN -ErrorAction SilentlyContinue
-    if (!$token) {throw 'Read token missing'}
-    $url="https://api.github.com/repos/$env:GITHUB_REPOSITORY/contents/scripts/dot-claude-envelope-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.txt?ref=dot%2Fclaude-windows-guest-20261224"
-    $payload=$null
-    $lim=(Get-Date).AddMinutes(16)
-    Write-Host 'Waiting for one-time encrypted envelope; no credential is printed'
-    try {
-        do {
-            try {
-                $item=Invoke-RestMethod -Uri $url -Headers @{Authorization="Bearer $token";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -TimeoutSec 12 -ErrorAction Stop
-                if ($item.encoding -eq 'base64') {
-                    $b=[Convert]::FromBase64String([string]$item.content)
-                    $payload=[Convert]::FromBase64String([Text.Encoding]::ASCII.GetString($b).Trim())
-                    if ($payload.Length -ne 512) {throw 'Invalid encrypted envelope length'}
-                    break
-                }
-            } catch {Start-Sleep -Seconds 5}
-        } while ((Get-Date) -lt $lim)
-        if (!$payload) {throw 'Encrypted envelope not received within deadline'}
-        $rsa=[Security.Cryptography.RSA]::Create()
-        try {
-            $privateXml=[IO.File]::ReadAllText($priv)
-            $rsa.FromXmlString($privateXml)
-            $privateXml=$null
-            $plain=$rsa.Decrypt($payload,[Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
-            $parsed=[Text.Encoding]::UTF8.GetString($plain)|ConvertFrom-Json -AsHashtable
-            [Array]::Clear($plain,0,$plain.Length)
-            return $parsed
-        } catch {throw 'Encrypted envelope could not be decrypted or parsed'} finally {
-            $rsa.Dispose()
-            $privateXml=$null
-        }
-    } finally {
-        $token=$null; $payload=$null
-        if (Test-Path -LiteralPath $kd) {Remove-Item -LiteralPath $kd -Recurse -Force}
-        Write-Host 'PASS ephemeral private key and public key copy removed'
-    }
-}
-$c=Receive-Config
-try {
-    if ($c.Count -ne 9 -or $c.port -ne 443 -or $c.flow -ne 'xtls-rprx-vision' -or $c.fp -ne 'chrome' -or $c.packet -ne 'xudp' -or
-        $c.uuid -notmatch '^[a-fA-F0-9-]{36}$' -or $c.pbk -notmatch '^[A-Za-z0-9_-]{43}$' -or $c.sid -notmatch '^[a-fA-F0-9]{0,16}$' -or
-        $c.server -notmatch '^[a-zA-Z0-9.-]+$' -or $c.sni -notmatch '^[a-zA-Z0-9.-]+$') {throw 'Unsupported credential shape'}
-    $ip=[System.Net.Dns]::GetHostAddresses($c.server)|Where-Object {$_.AddressFamily -eq 'InterNetwork'}|Select-Object -First 1
-    if (!$ip) {throw 'No IPv4 result'}
-    $remote=$ip.IPAddressToString
-    Write-Output 'PASS server hostname resolved on Windows (redacted)'
-    $out=@{type='vless';tag='vpn-only';server=$remote;server_port=[int]$c.port;uuid=[string]$c.uuid;flow=[string]$c.flow;packet_encoding=[string]$c.packet;tls=@{enabled=$true;server_name=[string]$c.sni;utls=@{enabled=$true;fingerprint=[string]$c.fp};reality=@{enabled=$true;public_key=[string]$c.pbk;short_id=[string]$c.sid}}}
-    $cfg=@{log=@{disabled=$true};inbounds=@(@{type='mixed';tag='agent-in';listen='10.77.0.1';listen_port=7890});outbounds=@($out);route=@{final='vpn-only'}}|ConvertTo-Json -Depth 12 -Compress
-    $uri="vless://$($c.uuid)@$($remote):$($c.port)?type=tcp&security=reality&encryption=none&sni=$($c.sni)&fp=$($c.fp)&pbk=$($c.pbk)&sid=$($c.sid)&flow=$($c.flow)"
-} catch { throw 'VLESS profile validation or endpoint resolution failed (redacted)' } finally { $c=$null;$out=$null }
-
 # Start with the actual installer and shipped unattended VM creation script.
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
 $agent="DotClaude$tag"; $agentSwitch="DotLAN$tag"
@@ -91,24 +19,6 @@ $proxy=$null;$session=$null;$guestPassword=$null
 $originalVmPath=(Get-VMHost).VirtualMachinePath
 $changedVmPath=$false
 $block="DotClaudeBlock$tag"
-function Start-PrivateProxy {
-    $info=[Diagnostics.ProcessStartInfo]::new((Join-Path $root 'sing-box.exe'))
-    $info.UseShellExecute=$false; $info.CreateNoWindow=$true
-    $info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
-    foreach($arg in 'run','-c','stdin'){$info.ArgumentList.Add($arg)}
-    $script:proxy=[Diagnostics.Process]::Start($info)
-    $script:discardOut=$script:proxy.StandardOutput.ReadToEndAsync()
-    $script:discardErr=$script:proxy.StandardError.ReadToEndAsync()
-    $script:proxy.StandardInput.Write($cfg);$script:proxy.StandardInput.Close()
-    Start-Sleep -Seconds 1
-    if ($script:proxy.HasExited) {throw 'Bundled VLESS proxy failed to start (details suppressed)'}
-}
-function Stop-PrivateProxy {
-    if($script:proxy){
-        if(!$script:proxy.HasExited){$script:proxy.Kill();if(!$script:proxy.WaitForExit(10000)){throw 'Proxy exit not confirmed'}}
-        $script:proxy.Dispose();$script:proxy=$null
-    }
-}
 function Open-Guest {
     $limit=(Get-Date).AddMinutes(4)
     do{
@@ -289,28 +199,17 @@ try {
         Register-ScheduledTask -TaskName 'DotClaudeLaunch' -Action $action -Trigger $trigger -Principal $principal -Force|Out-Null
     }
     Write-Output 'PASS official Claude MSIX provisioned in the actual Windows guest'
-    Start-PrivateProxy
     Enable-NextGuestLogin
     Restart-IsolatedGuest
     Check-ClaudeLaunch
-    Guest-Test 'claude-vpn-connected' $true 4
-    New-NetFirewallRule -Name $block -DisplayName $block -Direction Outbound -Action Block -Program (Join-Path $root 'sing-box.exe') -RemoteAddress $remote -RemotePort 443 -Protocol TCP -Profile Any|Out-Null
-    Guest-Test 'claude-vpn-endpoint-blocked' $false 4
-    Remove-NetFirewallRule -Name $block
-    Guest-Test 'claude-vpn-restored' $true 4
-    Stop-PrivateProxy
-    Guest-Test 'claude-proxy-crash' $false 4
+    Guest-Test 'claude-no-vpn' $false 4
     Enable-NextGuestLogin
     Restart-IsolatedGuest
     Guest-Test 'guest-reboot-vpn-down' $false 4
-    Start-PrivateProxy
-    Guest-Test 'guest-reboot-vpn-restored' $true 4
-    Write-Output 'PASS Windows guest and Claude network-isolation checks; no account login or native host-wide TUN'
+    Write-Output 'PASS automatic Windows guest and Claude offline isolation checks; external VLESS re-test not attempted, no account login'
 } finally {
-    $cfg=$null;$uri=$null;$guestPassword=$null
+    $guestPassword=$null
     if($session){Remove-PSSession $session}
-    Stop-PrivateProxy
-    Get-NetFirewallRule -Name $block -ErrorAction SilentlyContinue|Remove-NetFirewallRule
     $v=Get-VM -Name $agent -ErrorAction SilentlyContinue
     if($v -and $v.Notes -eq 'SecureTunnel AgentVM v1'){
         $ownedFolder=Join-Path (Get-VMHost).VirtualMachinePath $agent

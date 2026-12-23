@@ -12,20 +12,11 @@ permissions:
 jobs:
   windows-lab:
     runs-on: windows-2022
-    timeout-minutes: 100
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Generate one-time encryption key
-        shell: pwsh
-        run: ./scripts/dot-claude-windows-lab.ps1 -Phase Key
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: dot-claude-one-time-public-key
-          path: ${{ runner.temp }}/dot-claude-${{ github.run_id }}-${{ github.run_attempt }}/public.pem
-          retention-days: 1
-          if-no-files-found: error
       - name: Fetch exact original installer
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -34,12 +25,6 @@ jobs:
           run-id: 51420429785
           github-token: ${{ github.token }}
           path: dot-setup
-      - name: Original automatic Windows installation and actual Claude Desktop VM checks
+      - name: Original automatic Windows installation and actual Claude Desktop offline VM checks
         shell: pwsh
-        env:
-          DOT_READ_TOKEN: ${{ github.token }}
-        run: ./scripts/dot-claude-windows-lab.ps1 -Phase Test
-      - name: Remove one-time runner keys even on failure
-        if: always()
-        shell: pwsh
-        run: ./scripts/dot-claude-windows-lab.ps1 -Phase Cleanup
+        run: ./scripts/dot-claude-windows-lab.ps1
