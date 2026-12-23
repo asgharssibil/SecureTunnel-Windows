@@ -7,8 +7,8 @@
     routing, where the only reachable address is a proxy on the host.
 
 .DESCRIPTION
-    Status: UNVERIFIED. This script has never been run (the authoring session had
-    no Windows and no PowerShell). Read it, run it first with -WhatIf, and work
+    Host configuration smoke-tested. Guest traffic isolation is unverified.
+    Read the script, run it first with -WhatIf, and work
     through the manual checks in docs/VM_ISOLATION.md before relying on it.
 
     What "Setup" does:

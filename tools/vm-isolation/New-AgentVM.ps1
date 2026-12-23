@@ -7,7 +7,7 @@
     installs Windows inside the VM without any clicks.
 
 .DESCRIPTION
-    Status: UNVERIFIED. Never executed (the authoring session had no Windows/Hyper-V).
+    Host creation smoke-tested on Windows Server 2022. Guest installation is experimental.
     Read it first; Create asks for confirmation unless -Force is given.
 
     Create:
@@ -130,7 +130,7 @@ function Assert-HyperV {
     $computer = Get-CimInstance -ClassName Win32_ComputerSystem
     $svc = Get-Service -Name vmms -ErrorAction SilentlyContinue
     if (-not $svc -or -not (Get-Command New-VM -ErrorAction SilentlyContinue)) {
-        throw 'Hyper-V is not installed. It needs Windows Pro, Enterprise or Education. Run the SecureTunnel installer again with "Turn on Hyper-V" ticked, or turn on Hyper-V in Windows Features, then restart Windows.'
+        throw 'Hyper-V is not installed. It needs Windows Pro, Enterprise or Education. Turn on Hyper-V in Windows Features and restart Windows.'
     }
     if ($svc.Status -ne 'Running' -or -not $computer.HypervisorPresent) {
         throw 'Hyper-V is installed but not active yet. Restart Windows once. If it is still not active after the restart, turn on virtualization (Intel VT-x or AMD-V) in the PC firmware settings.'
@@ -523,7 +523,6 @@ try {
                 $firstLogon = New-FirstLogonScript -Network ($Role -eq 'Agent')
                 New-AnswerIso -Path $answerIsoPath -AnswerXml $answerXml -FirstLogon $firstLogon
                 Add-VMDvdDrive -VM $vm -Path $answerIsoPath
-                $script:AnswerIso = $answerIsoPath
             }
 
             if ($Role -eq 'Agent') {

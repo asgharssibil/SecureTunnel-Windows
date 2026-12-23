@@ -174,7 +174,7 @@ public partial class MainWindow : Window
         VmHyperV.Text=state switch{
             "running"=>"Hyper-V: ready.",
             "stopped"=>"Hyper-V: installed but not running. Restart Windows once. If it still does not start, turn on virtualization (Intel VT-x or AMD-V) in the PC firmware settings.",
-            "missing"=>"Hyper-V: not installed. It needs Windows Pro, Enterprise or Education. Run the SecureTunnel installer again with \"Turn on Hyper-V\" ticked, then restart Windows.",
+            "missing"=>"Hyper-V: not installed. It needs Windows Pro, Enterprise or Education. Enable Hyper-V in Windows Features and restart Windows.",
             _=>"Hyper-V: status unknown (the script will check again)."};
         VmCreate.IsEnabled=!creatingVm&&(state=="running"||state=="unknown");
         VmDetectIso();

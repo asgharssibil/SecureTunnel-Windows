@@ -55,6 +55,18 @@ try{
     $r=Call-Control status
     if (!$r.routePreview -or $r.canConnect -or $r.state -ne 'Disconnected' -or $r.protection -ne 'Unverified') {throw 'Unexpected installed capabilities'}
     Write-Output 'PASS optional native SCM preview installed, no global protection advertised'
+    $app=Start-Process -FilePath (Join-Path $Root 'SecureTunnel.Desktop.exe') -PassThru
+    try {
+        $limit=(Get-Date).AddSeconds(25)
+        do {
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            if ($app.HasExited) { throw 'Desktop exited during startup' }
+        } while (!$app.MainWindowHandle -and (Get-Date) -lt $limit)
+        if (!$app.MainWindowHandle -or $app.MainWindowTitle -notlike 'SecureTunnel*' -or !$app.Responding) { throw 'Desktop did not show a responsive window' }
+        Write-Output 'PASS installed desktop window opened and responded'
+        if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Desktop did not close normally' }
+    } finally { if (!$app.HasExited) { $app.Kill() }; $app.Dispose() }
     $id=[guid]::NewGuid().ToString('N')
     if ((Call-Control connect $id).errorCode -ne 'PROFILE_UNAVAILABLE') {throw 'Unknown profile accepted'}
     Add-Fixture 'WireGuard' $id '1'
@@ -68,9 +80,22 @@ try{
     $r=Wait-State Connected
     if ($r.engine -ne 'AmneziaWG') {throw 'AWG worker missing'}
     Write-Output 'PASS installed switch to AmneziaWG benchmark route'
-    Stop-Service -Name SecureTunnelAWG -ErrorAction Stop
+    # Stop-Service can re-open an SCM record after the monitor deleted
+    # it. Inject an actual worker crash with an already verified handle.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Worker-loss fixture requires a disposable hosted runner' }
+    $workerService=Get-CimInstance Win32_Service -Filter "Name='SecureTunnelAWG'"
+    if (!$workerService -or $workerService.State -ne 'Running' -or !$workerService.ProcessId) { throw 'Live AWG worker required' }
+    $worker=[Diagnostics.Process]::GetProcessById($workerService.ProcessId)
+    try{
+        $null=$worker.Handle
+        if ($worker.MainModule.FileName -ne (Join-Path $Root 'SecureTunnel.AWG.exe')) { throw 'Worker image mismatch' }
+        $worker.Kill()
+        if (!$worker.WaitForExit(10000)) { throw 'Worker exit not confirmed' }
+    }finally{ $worker.Dispose() }
     $r=Wait-State Guarded
     if ($r.errorCode -notin 'ENGINE_LOST','DATA_PATH_LOST','GUARD_POLICY_LOST') {throw "Unexplained transition $($r.errorCode)"}
+    for ($i=0; $i -lt 20 -and (Get-Service -Name SecureTunnelAWG -ErrorAction SilentlyContinue); $i++) {Start-Sleep -Milliseconds 250}
+    if (Get-Service -Name SecureTunnelAWG -ErrorAction SilentlyContinue) {throw 'Failed worker service was not retired'}
     Write-Output "PASS stopped AWG worker, SCM service entered executable-scoped guard ($($r.errorCode))"
     if (!(Call-Control disconnect).busy) {throw 'Disconnect was not accepted'}
     $null=Wait-State Disconnected
@@ -80,5 +105,6 @@ try{
     $p=Start-Process (Join-Path $Root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
     if ($p.ExitCode -ne 0) {throw 'Native uninstall failed'}
 }
+for ($retry=0; $retry -lt 20 -and (Test-Path -LiteralPath $Root); $retry++) {Start-Sleep -Milliseconds 250}
 if ((Get-Service SecureTunnelWindows -ErrorAction SilentlyContinue) -or (Test-Path $Root)) {throw 'Native preview files or service left behind'}
 Write-Output 'PASS native preview uninstall and removal of exact scoped policy'
