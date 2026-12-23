@@ -1,0 +1,124 @@
+name: Independent Windows runtime smoke (Dot)
+on:
+  push:
+    branches:
+      - 'dot/independent-windows-smoke-20261223'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    name: Desktop UI and safe state (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Confirm runtime environment and build exact desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          git rev-parse HEAD
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
+          if (Get-Service SecureTunnelWindows -ErrorAction SilentlyContinue) { throw 'Unexpected installed service' }
+          dotnet publish desktop/SecureTunnel.Desktop.csproj -c Release -r win-x64 --self-contained true -o smoke-desktop
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed' }
+          go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o smoke-desktop/SecureTunnel.Profiles.exe ./cmd/stprofiles
+          if ($LASTEXITCODE -ne 0) { throw 'Profile helper build failed' }
+      - name: Independent WPF desktop UI Automation smoke
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName UIAutomationClient
+          Add-Type -AssemblyName UIAutomationTypes
+          $scope = [System.Windows.Automation.TreeScope]::Descendants
+          function Find-Named($root, [string]$name) {
+            $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $name
+            $root.FindFirst($scope, $cond)
+          }
+          function Select-Tab($root, [string]$name) {
+            $tab = Find-Named $root $name
+            if ($null -eq $tab) { throw "Tab missing from accessibility tree: $name" }
+            $pattern = $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            $pattern.Select()
+            Start-Sleep -Milliseconds 500
+            if (!$pattern.Current.IsSelected) { throw "Tab did not select: $name" }
+            Write-Output "PASS select tab: $name"
+          }
+          function Wait-Text($root,[string]$name) {
+            for ($n=0; $n -lt 20; $n++) {
+              if ($null -ne (Find-Named $root $name)) { Write-Output "PASS UI text: $name"; return }
+              Start-Sleep -Milliseconds 250
+            }
+            throw "Expected visible text not found: $name"
+          }
+          $app = Start-Process -FilePath (Resolve-Path .\smoke-desktop\SecureTunnel.Desktop.exe).Path -WorkingDirectory (Resolve-Path .\smoke-desktop).Path -PassThru
+          try {
+            $deadline=(Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Milliseconds 400
+              $app.Refresh()
+              if ($app.HasExited) { throw "Desktop exited before ready, code $($app.ExitCode)" }
+              $handle=$app.MainWindowHandle
+              $ready=$handle.ToInt64() -ne 0 -and $app.MainWindowTitle -like 'SecureTunnel*' -and $app.Responding
+            } while (!$ready -and (Get-Date) -lt $deadline)
+            if (!$ready) { throw "No responsive desktop window after 60s: handle=$handle title='$($app.MainWindowTitle)' responding=$($app.Responding)" }
+            Write-Output "PASS launched responsive native Windows window"
+            $root=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            if ($null -eq $root) { throw 'No accessible desktop root' }
+            Select-Tab $root 'Connection'
+            $connect=Find-Named $root 'Connect'
+            if ($null -eq $connect -or $connect.Current.IsEnabled) { throw 'Connect missing or unexpectedly enabled without a service' }
+            Write-Output 'PASS Connect disabled without service'
+            Select-Tab $root 'Profiles'
+            Wait-Text $root 'Saved profiles'
+            Select-Tab $root 'Privacy'
+            Wait-Text $root 'System-wide kill switch is unavailable. The test guard covers only the service process.'
+            Wait-Text $root 'DNS and IPv6 leakage: not verified'
+            Select-Tab $root 'Virtual machine'
+            Wait-Text $root 'Create an isolated virtual machine'
+            Select-Tab $root 'Updates'
+            Wait-Text $root 'Development preview — signed production channel not enrolled.'
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Desktop close was not clean' }
+            Write-Output 'PASS normal desktop shutdown'
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit(10000) | Out-Null }
+            $app.Dispose()
+          }
+  service:
+    name: SCM and local synthetic traffic (Windows Server 2025)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run OS-native Go tests
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
+          go test -race -v -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed' }
+      - name: Test real status service and authenticated profile provisioning
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          go build -mod=readonly -trimpath -o SecureTunnel.Service.exe ./cmd/stservice
+          if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
+          go build -mod=readonly -trimpath -o SecureTunnel.Profiles.exe ./cmd/stprofiles
+          if ($LASTEXITCODE -ne 0) { throw 'Profile helper build failed' }
+          ./scripts/test-scm.ps1
+          ./scripts/test-scm-provision.ps1
+          ./scripts/test-scm-provision.ps1 -WithSplit
