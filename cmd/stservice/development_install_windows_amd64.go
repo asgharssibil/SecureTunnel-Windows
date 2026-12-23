@@ -19,8 +19,7 @@ const previewDisplay="SecureTunnel Windows Development Status"
 var errPreviewService=errors.New("development service registration or retirement unverified")
 
 // Only the fixed administrator-owned Program Files installation is used.
-// This preview installs a status-only service: no driver, tunnel, WFP,
-// provisioning root, or global network changes. No caller-supplied path.
+// Native preview is opt-in. No caller-supplied executable path.
 func previewExecutable()(string,error){
  exe,e:=os.Executable();if e!=nil{return "",errPreviewService}
  root:=os.Getenv("ProgramFiles")
@@ -32,9 +31,10 @@ func previewExecutable()(string,error){
  return exe,nil
 }
 func previewIdentity(s *mgr.Service,exe string)bool{
- c,e:=s.Config();if e!=nil||c.DisplayName!=previewDisplay||c.ServiceType!=windows.SERVICE_WIN32_OWN_PROCESS||c.StartType!=mgr.StartManual||!strings.EqualFold(c.ServiceStartName,"LocalSystem"){return false}
+ c,e:=s.Config();if e!=nil||c.DisplayName!=previewDisplay||c.ServiceType!=windows.SERVICE_WIN32_OWN_PROCESS||!strings.EqualFold(c.ServiceStartName,"LocalSystem"){return false}
  a,e:=windows.DecomposeCommandLine(c.BinaryPathName)
- if e!=nil||len(a)!=2||!strings.EqualFold(a[0],exe){return false}
+ if e!=nil||len(a)<2||!strings.EqualFold(a[0],exe){return false}
+ if !(len(a)==2&&c.StartType==mgr.StartManual||len(a)==3&&c.StartType==mgr.StartAutomatic&&a[2]=="--route-preview"){return false}
  _,e=control.Descriptor(a[1]);return e==nil
 }
 func waitPreviewState(ctx context.Context,s *mgr.Service,target svc.State)error{
@@ -66,13 +66,21 @@ func waitPreviewAbsent(ctx context.Context,m *mgr.Mgr)error{
   select{case <-ctx.Done():return errPreviewService;case <-time.After(150*time.Millisecond):}
  }
 }
-func installPreviewService()error{
+func installPreviewService(native bool)error{
  exe,e:=previewExecutable();if e!=nil{return e}
  u,e:=windows.GetCurrentProcessToken().GetTokenUser();if e!=nil{return errPreviewService}
  sid:=u.User.Sid.String();if _,e=control.Descriptor(sid);e!=nil{return errPreviewService}
  m,e:=mgr.Connect();if e!=nil{return errPreviewService};defer m.Disconnect()
  // Create-only. An existing service of any kind is never replaced.
- s,e:=m.CreateService(name,exe,mgr.Config{DisplayName:previewDisplay,ServiceType:windows.SERVICE_WIN32_OWN_PROCESS,StartType:mgr.StartManual,ErrorControl:mgr.ErrorNormal},sid)
+ args:=[]string{sid}
+ cfg:=mgr.Config{DisplayName:previewDisplay,ServiceType:windows.SERVICE_WIN32_OWN_PROCESS,StartType:mgr.StartManual,ErrorControl:mgr.ErrorNormal}
+ if native{
+  if e=preparePreview(exe);e!=nil{return e}
+  args=append(args,"--route-preview")
+  cfg.StartType=mgr.StartAutomatic
+  cfg.Dependencies=[]string{"BFE","Nsi","TcpIp"}
+ }
+ s,e:=m.CreateService(name,exe,cfg,args...)
  if e!=nil{return errPreviewService}
  success:=false
  defer func(){
@@ -92,10 +100,11 @@ func uninstallPreviewService()error{
  exe,e:=previewExecutable();if e!=nil{return e}
  m,e:=mgr.Connect();if e!=nil{return errPreviewService};defer m.Disconnect()
  s,e:=m.OpenService(name)
- if errors.Is(e,windows.ERROR_SERVICE_DOES_NOT_EXIST){return nil}
+ if errors.Is(e,windows.ERROR_SERVICE_DOES_NOT_EXIST){return retirePreview(exe)}
  if e!=nil{return errPreviewService}
- ctx,cancel:=context.WithTimeout(context.Background(),30*time.Second);defer cancel()
+ ctx,cancel:=context.WithTimeout(context.Background(),135*time.Second);defer cancel()
  e=deletePreview(ctx,s,exe);closeErr:=s.Close()
  if e!=nil||closeErr!=nil{return errPreviewService}
- return waitPreviewAbsent(ctx,m)
+ if e=waitPreviewAbsent(ctx,m);e!=nil{return e}
+ return retirePreview(exe)
 }

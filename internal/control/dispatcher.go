@@ -52,7 +52,8 @@ func(d *Dispatcher) statusLocked()Response{
  // Protection is not inferred from a lifecycle state. A scoped or simulated
  // backend cannot establish system-wide protection.
  v:=Response{Version:Version,State:string(s.State),Protection:"Unverified",CanConnect:false,Busy:d.busy,Generation:s.Generation,ErrorCode:d.lastError,LabMode:d.labMode,Engine:s.Engine}
- if v.ErrorCode==""{v.ErrorCode=s.ErrorCode}
+ if b,ok:=d.backend.(interface{RoutePreview()bool});ok&&!d.labMode{v.RoutePreview=b.RoutePreview()}
+ if v.ErrorCode==""||v.RoutePreview&&s.ErrorCode!=""{v.ErrorCode=s.ErrorCode}
  if d.closed{v.ErrorCode="SERVICE_STOPPING"}
  return v
 }

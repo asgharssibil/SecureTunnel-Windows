@@ -10,9 +10,11 @@ public partial class MainWindow : Window
     private bool busy;
     private bool profilesBusy;
     private bool canConnect;
+    private bool routePreview;
+    private string? pendingInfo;
     private bool labConsent;
     private bool labAvailable;
-    private bool CanOperate=>canConnect||(labConsent&&labAvailable);
+    private bool CanOperate=>routePreview||canConnect||(labConsent&&labAvailable);
     private bool serviceBusy;
     private string serviceState="Unknown";
     private readonly System.Windows.Threading.DispatcherTimer statusTimer=new(){Interval=TimeSpan.FromSeconds(2)};
@@ -39,13 +41,18 @@ public partial class MainWindow : Window
     private async void ConnectClick(object sender,RoutedEventArgs e){
         if(!CanOperate||busy||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
         // Never initiate a connection until the selected profile has been
-        // accepted by the authenticated service. Development status still
-        // keeps Connect disabled until the production backend is qualified.
+        // accepted by the authenticated service.
         if(profilesBusy)return;
+        if(routePreview){
+            string extra=p.Protocol=="WireGuard"?"Requires the official WireGuard 1.1.1 x64 client installed separately.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
+            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. The service checks adapter routes only. Traffic from other apps can escape if the tunnel drops. No system-wide kill switch. {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            if(busy||serviceBusy||!routePreview)return;
+        }
+        pendingInfo=null;
         profilesBusy=true;UpdateControls();
         try{
             var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
-            if(provision.Error!=null){CommandState.Text="Selected profile was not accepted by the service.";return;}
+            if(provision.Error!=null){CommandState.Text=pendingInfo=routePreview?"Profile rejected. Check numeric endpoint, tunnel address, allowed routes and installed engine.":"Selected profile was not accepted by the service.";return;}
             if(!CanOperate||serviceBusy){CommandState.Text="Service is no longer ready.";return;}
             await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
         }catch{CommandState.Text="Profile provisioning unavailable.";}
@@ -53,6 +60,7 @@ public partial class MainWindow : Window
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
         if(!CanOperate||busy||serviceBusy||profilesBusy)return;
+        pendingInfo=null;
         await SendAsync("disconnect",null);
     }
     // Do not let a timer status request occupy the command slot between
@@ -65,7 +73,7 @@ public partial class MainWindow : Window
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var reply=await ControlClient.RequestAsync(operation,profileId,timeout.Token);
-            canConnect=reply.CanConnect;
+            canConnect=reply.CanConnect;routePreview=reply.RoutePreview;
             labAvailable=reply.LabMode;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
@@ -74,9 +82,19 @@ public partial class MainWindow : Window
             ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
             ProtectionState.Text=reply.LabMode?"LAB ONLY — global protection unverified":"Protection: "+reply.Protection;
             EngineState.Text=$"Engine: {(reply.Engine==""?"none":reply.Engine)} · Generation: {reply.Generation}";
-            CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"Connection requires a qualified service.";
+            if(routePreview){
+                ConnectionState.Text=reply.State switch{
+                    "Connected"=>"Tunnel route ready",
+                    "Guarded"=>"Tunnel stopped",
+                    _=>reply.State
+                };
+                ProtectionState.Text="Service-only guard. No system kill switch or internet verification.";
+                CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"Use an IP endpoint. WireGuard needs the official 1.1.1 x64 client.";
+                return;
+            }
+            CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"To test connections, select Native VPN preview during setup.";
         }catch{
-            canConnect=false;labAvailable=false;serviceBusy=false;serviceState="Unknown";EngineState.Text="Engine: unknown";
+            canConnect=false;labAvailable=false;routePreview=false;serviceBusy=false;serviceState="Unknown";EngineState.Text="Engine: unknown";
             ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
         }finally{busy=false;UpdateControls();}
     }
@@ -136,7 +154,7 @@ public partial class MainWindow : Window
     }
     private async void FetchClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;
-        if(MessageBox.Show("VPN protection is not active. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        if(MessageBox.Show("System-wide VPN protection is unverified. Fetch this subscription over your current network?","Subscription fetch",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         var url=SubscriptionUrl.Password;SubscriptionUrl.Clear();
         await ProfilesAsync("fetch",url);
     }
@@ -222,7 +240,7 @@ public partial class MainWindow : Window
     }
     private async void DeleteClick(object sender,RoutedEventArgs e){
         if(profilesBusy||busy||serviceBusy||ProfilesList.SelectedItem is not ProfileItem p)return;
-        if(labAvailable&&serviceState!="Disconnected"&&serviceState!="Guarded"){ProfilesStatus.Text="Disconnect the laboratory session before deleting a profile.";return;}
+        if((routePreview||labAvailable)&&serviceState!="Disconnected"&&serviceState!="Guarded"){ProfilesStatus.Text="Disconnect the session before deleting a profile.";return;}
         if(MessageBox.Show("Delete selected saved profile?","Delete profile",MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes)await ProfilesAsync("delete",id:p.Id);
     }
 }

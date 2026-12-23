@@ -19,6 +19,7 @@ import(
 )
 const name="SecureTunnelWindows"
 type service struct{
+ nativePreview bool
  userSID string
  labRoot string
  root string
@@ -29,6 +30,7 @@ type service struct{
  source netip.Addr
 }
 func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<- svc.Status)(bool,uint32){
+ if s.nativePreview{return s.executePreview(requests,status)}
  if s.labRoot!=""{return s.executeLab(requests,status)}
  status<-svc.Status{State:svc.StartPending,WaitHint:5000}
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
@@ -102,8 +104,14 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
  }}
 }
 func main(){
- if len(os.Args)==2&&os.Args[1]=="--install-development-status"{
-  if e:=installPreviewService();e!=nil{os.Exit(2)}
+ if len(os.Args)==3&&os.Args[2]=="--route-preview"{
+  s:=service{userSID:os.Args[1],nativePreview:true}
+  if _,e:=control.Descriptor(s.userSID);e!=nil{os.Exit(2)}
+  if e:=svc.Run(name,s);e!=nil{os.Exit(1)}
+  return
+ }
+ if len(os.Args)==2&&(os.Args[1]=="--install-development-status"||os.Args[1]=="--install-route-preview"){
+  if e:=installPreviewService(os.Args[1]=="--install-route-preview");e!=nil{os.Exit(2)}
   return
  }
  if len(os.Args)==2&&os.Args[1]=="--uninstall-development-status"{

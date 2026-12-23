@@ -6,7 +6,18 @@ if (Test-Path $out) { throw 'Refusing to overwrite development bundle' }
 New-Item -ItemType Directory -Path $out | Out-Null
 dotnet publish desktop/SecureTunnel.Desktop.csproj -c Release -r win-x64 --self-contained true -o $out
 if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed' }
-go build -mod=readonly -trimpath -o (Join-Path $out 'SecureTunnel.Service.exe') ./cmd/stservice
+$pinned = [ordered]@{
+  previewWFP='SecureTunnel.Wfp.dll'
+  previewAWG='SecureTunnel.AWG.exe'
+  previewTunnel='tunnel.dll'
+  previewWintun='wintun.dll'
+  previewSing='sing-box.exe'
+  previewWG=(Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe')
+}
+$flags = ($pinned.GetEnumerator() | ForEach-Object {
+  '-X main.'+$_.Key+'='+(Get-FileHash -LiteralPath $_.Value -Algorithm SHA256).Hash.ToLowerInvariant()
+}) -join ' '
+go build -mod=readonly -trimpath -ldflags $flags -o (Join-Path $out 'SecureTunnel.Service.exe') ./cmd/stservice
 if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
 go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o (Join-Path $out 'SecureTunnel.Profiles.exe') ./cmd/stprofiles
 if ($LASTEXITCODE -ne 0) { throw 'Profiles helper build failed' }

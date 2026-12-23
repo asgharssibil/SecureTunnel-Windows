@@ -1,4 +1,4 @@
-; Restricted CI preview, not production release. The service is status-only.
+; Preview. Native route support is optional and requires separate connection consent.
 #define AppName "SecureTunnel Windows Development"
 #define AppVersion "0.2.1"
 [Setup]
@@ -26,6 +26,7 @@ UsePreviousAppDir=no
 [Files]
 Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Tasks]
+Name: "native"; Description: "Native VPN preview (automatic Windows service, no system-wide kill switch)"; Flags: unchecked
 ; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
 ; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.
 Name: "hyperv"; Description: "Turn on Hyper-V (needed to create the isolated virtual machine; Windows asks you to restart afterwards)"; Flags: unchecked; Check: HyperVCanBeEnabled
@@ -91,10 +92,14 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
+  InstallMode: String;
 begin
   if CurStep = ssPostInstall then
   begin
-    if not Exec(ExpandConstant('{app}\SecureTunnel.Service.exe'), '--install-development-status', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    InstallMode := '--install-development-status';
+    if WizardIsTaskSelected('native') then
+      InstallMode := '--install-route-preview';
+    if not Exec(ExpandConstant('{app}\SecureTunnel.Service.exe'), InstallMode, '', SW_HIDE, ewWaitUntilTerminated, Code) then
       RaiseException('Development status service could not be registered.')
     else if Code <> 0 then
       RaiseException('Development status service rejected registration. Existing services were not overwritten.');

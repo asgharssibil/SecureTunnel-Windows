@@ -10,7 +10,7 @@
     </StackPanel>
     <TabControl Grid.Row="1" Margin="0,20,0,15" Background="#1A2632">
       <TabItem Header="Connection">
-        <Border Background="#1A2632" Padding="24">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"><Border Background="#1A2632" Padding="24">
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" TextBlock.Foreground="#E4EDF4">
             <Border Width="116" Height="116" CornerRadius="58" BorderBrush="#64788A" BorderThickness="3" Margin="0,0,0,16">
               <TextBlock Text="VPN" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -24,17 +24,17 @@
               <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False" Click="ConnectClick"/>
               <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False" Click="DisconnectClick"/>
             </WrapPanel>
-            <TextBlock x:Name="CommandState" Text="Connection requires a qualified service." TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,10"/>
+            <TextBlock x:Name="CommandState" Text="Checking installed features..." TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,10"/>
             <Button Content="Refresh service status" Click="RefreshClick"/>
           </StackPanel>
-        </Border>
+        </Border></ScrollViewer>
       </TabItem>
       <TabItem Header="Profiles">
         <Grid Background="#1A2632" Margin="18">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel TextBlock.Foreground="#E4EDF4">
             <TextBlock Text="Saved profiles" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock Text="Encrypted for your Windows user. Imported candidates are not yet connectable." TextWrapping="Wrap" Margin="0,6,0,14"/>
+            <TextBlock Text="Encrypted for your Windows user. Native preview requires numeric server IPs and supported profiles." TextWrapping="Wrap" Margin="0,6,0,14"/>
           </StackPanel>
           <WrapPanel Grid.Row="1">
             <Button Content="Paste profile" Click="ManualImportClick"/>
@@ -55,7 +55,7 @@
       <TabItem Header="Privacy">
         <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
           <TextBlock Text="Privacy status" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
-          <TextBlock Text="System-wide kill switch: not verified" Margin="0,0,0,8"/>
+          <TextBlock Text="System-wide kill switch is unavailable. The test guard covers only the service process." Margin="0,0,0,8"/>
           <TextBlock Text="DNS and IPv6 leakage: not verified" Margin="0,0,0,8"/>
           <TextBlock Text="Public IP / location tests: not run" Margin="0,0,0,8"/>
           <TextBlock Text="No external diagnostic traffic is generated automatically." TextWrapping="Wrap"/>
@@ -98,6 +98,6 @@
         </StackPanel>
       </TabItem>
     </TabControl>
-    <TextBlock Grid.Row="2" Text="Production connection remains disabled; isolated lab controls require explicit opt-in." TextWrapping="Wrap" Foreground="#B4C5D3"/>
+    <TextBlock Grid.Row="2" Text="Native preview checks routes only. Closing this window does not disconnect. Disconnect before uninstalling." TextWrapping="Wrap" Foreground="#B4C5D3"/>
   </Grid>
 </Window>

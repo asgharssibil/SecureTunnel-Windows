@@ -45,3 +45,4 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) { throw 'Insta
 if (Test-Path -LiteralPath (Join-Path $root 'SecureTunnel.Service.exe')) { throw 'Installed executable survived uninstall' }
 (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -LiteralPath ($setup+'.sha256') -Encoding ascii
 Write-Output 'Preview EXE uninstall and checksum: PASS'
+./scripts/test-installed-preview.ps1 -Root $root -Setup $setup
