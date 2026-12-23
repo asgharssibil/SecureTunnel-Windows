@@ -87,7 +87,7 @@ jobs:
             Select-Tab $root 'Virtual machine'
             Wait-Text $root 'Create an isolated virtual machine'
             Select-Tab $root 'Updates'
-            Wait-Text $root 'Development preview — signed production channel not enrolled.'
+            Wait-Text $root ('Development preview ' + [char]0x2014 + ' signed production channel not enrolled.')
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw 'Desktop close was not clean' }
             Write-Output 'PASS normal desktop shutdown'
           } finally {
