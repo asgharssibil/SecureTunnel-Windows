@@ -56,7 +56,7 @@ function Wait-Tunnel([string]$phase,[bool]$expected,[long]$after) {
         $r=Read-Sample $after 45
         Safe-Observation $r $phase
         if ([bool]$r.tunnel -eq $expected) { $success++ } else { $success=0 }
-        if ($success -ge 4) { Write-Output "PASS $phase: four consecutive expected samples"; return }
+        if ($success -ge 4) { Write-Output "PASS ${phase}: four consecutive expected samples"; return }
     }
     throw "FAIL: expected tunnel=$expected not observed repeatedly in $phase"
 }
@@ -66,7 +66,7 @@ function Require-Down([string]$phase,[long]$after) {
         Safe-Observation $r $phase
         if ($r.tunnel) {throw "FAIL: tunnel fixture still reachable after confirmed $phase"}
     }
-    Write-Output "PASS $phase: six fresh samples, no external traffic or tunnel response"
+    Write-Output "PASS ${phase}: six fresh samples, no external traffic or tunnel response"
 }
 function Start-ProxyIfNeeded {
     if ($null -ne $script:proxy) {
