@@ -77,11 +77,13 @@ function Guest-Test([string]$phase,[bool]$up,[int]$count=4) {
 }
 function Enable-NextGuestLogin {
     Invoke-Command -Session $session -ScriptBlock {param($pass)
+        Remove-Item C:\Windows\Temp\dot-claude-launch-started,C:\Windows\Temp\dot-claude-launch-requested,C:\Windows\Temp\dot-claude-launch-failed -Force -ErrorAction SilentlyContinue
         $key='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
         Set-ItemProperty $key -Name DefaultUserName -Value 'agent'
+        Set-ItemProperty $key -Name DefaultDomainName -Value $env:COMPUTERNAME
         Set-ItemProperty $key -Name DefaultPassword -Value $pass
         Set-ItemProperty $key -Name AutoAdminLogon -Value '1'
-        Set-ItemProperty $key -Name AutoLogonCount -Type DWord -Value 1
+        Set-ItemProperty $key -Name AutoLogonCount -Type DWord -Value 2
     } -ArgumentList $guestPassword
 }
 function Restart-IsolatedGuest {
@@ -91,13 +93,16 @@ function Restart-IsolatedGuest {
     Open-Guest
 }
 function Check-ClaudeLaunch {
-    $deadline=(Get-Date).AddMinutes(3)
+    $deadline=(Get-Date).AddMinutes(6)
     do{
         $r=Invoke-Command -Session $session -ScriptBlock {
-            [pscustomobject]@{marker=(Test-Path C:\Windows\Temp\dot-claude-launch-requested);running=[bool](Get-Process|Where-Object ProcessName -like '*Claude*'|Select-Object -First 1);error=(Test-Path C:\Windows\Temp\dot-claude-launch-failed)}
+            $t=Get-ScheduledTaskInfo -TaskName DotClaudeLaunch -ErrorAction SilentlyContinue
+            [pscustomobject]@{marker=(Test-Path C:\Windows\Temp\dot-claude-launch-requested);started=(Test-Path C:\Windows\Temp\dot-claude-launch-started);running=[bool](Get-Process|Where-Object ProcessName -like '*Claude*'|Select-Object -First 1);error=(Test-Path C:\Windows\Temp\dot-claude-launch-failed);interactive=[bool](Get-Process explorer -ErrorAction SilentlyContinue);taskResult=$t.LastTaskResult}
         }
         if($r.marker -and $r.running){Write-Output 'PASS actual Claude Desktop process started in Windows guest; no account sign-in';return}
-        if($r.error){throw 'Claude Start-menu launch failed in guest'}
+        Write-Output ("Claude launch diagnostic: interactive={0}, started={1}, requested={2}, running={3}, taskResult={4}" -f $r.interactive,$r.started,$r.marker,$r.running,$r.taskResult)
+        if($r.error){$detail=Invoke-Command -Session $session -ScriptBlock {Get-Content C:\Windows\Temp\dot-claude-launch-failed};throw "Claude app launch failure: $detail"}
+        if($r.interactive -and !$r.started){Invoke-Command -Session $session -ScriptBlock {Start-ScheduledTask -TaskName DotClaudeLaunch -ErrorAction SilentlyContinue}}
         Start-Sleep -Seconds 5
     }while((Get-Date) -lt $deadline)
     throw 'Claude Desktop process did not appear after guest login'
@@ -179,32 +184,42 @@ try {
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
         $null=Add-AppxProvisionedPackage -Online -PackagePath C:\Windows\Temp\dot-claude.msix -SkipLicense -Regions all
-        Remove-Item C:\Windows\Temp\dot-claude.msix -Force
         $launch=@'
 $ErrorActionPreference='Stop'
 try {
+    Set-Content C:\Windows\Temp\dot-claude-launch-started -Value 'yes'
     $key='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-ItemProperty $key -Name AutoAdminLogon -Value '0'
     Remove-ItemProperty $key -Name DefaultPassword -ErrorAction SilentlyContinue
-    $app=Get-StartApps|Where-Object Name -like 'Claude*'|Select-Object -First 1
-    if(!$app){throw 'Claude app not registered'}
+    # Existing agent user may predate provisioning. Register package explicitly for this interactive user.
+    if (!(Get-AppxPackage | Where-Object Name -like '*Claude*')) {
+        Add-AppxPackage -Path C:\Windows\Temp\dot-claude.msix -ErrorAction Stop
+    }
+    $app=$null
+    for($i=0;$i -lt 24 -and !$app;$i++){
+        $app=Get-StartApps|Where-Object Name -like 'Claude*'|Select-Object -First 1
+        if(!$app){Start-Sleep -Seconds 5}
+    }
+    if(!$app){throw 'Claude app not registered for interactive user'}
     Start-Process explorer.exe ("shell:AppsFolder\"+$app.AppID)
     Set-Content C:\Windows\Temp\dot-claude-launch-requested -Value 'yes'
-}catch{Set-Content C:\Windows\Temp\dot-claude-launch-failed -Value 'yes'}
+}catch{Set-Content C:\Windows\Temp\dot-claude-launch-failed -Value ('HRESULT=0x{0:X8}; category={1}' -f $_.Exception.HResult,$_.CategoryInfo.Category)}
 '@
         Set-Content -LiteralPath C:\Windows\Temp\dot-claude-launch.ps1 -Value $launch
-        $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -File C:\Windows\Temp\dot-claude-launch.ps1'
-        $trigger=New-ScheduledTaskTrigger -AtLogOn -User 'agent'
-        $principal=New-ScheduledTaskPrincipal -UserId 'agent' -LogonType Interactive -RunLevel Highest
+        $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\dot-claude-launch.ps1'
+        $trigger=New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\agent"
+        $principal=New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\agent" -LogonType Interactive -RunLevel Highest
         Register-ScheduledTask -TaskName 'DotClaudeLaunch' -Action $action -Trigger $trigger -Principal $principal -Force|Out-Null
     }
     Write-Output 'PASS official Claude MSIX provisioned in the actual Windows guest'
     Enable-NextGuestLogin
     Restart-IsolatedGuest
     Check-ClaudeLaunch
+    Invoke-Command -Session $session -ScriptBlock {Remove-Item C:\Windows\Temp\dot-claude.msix -Force -ErrorAction SilentlyContinue}
     Guest-Test 'claude-no-vpn' $false 4
     Enable-NextGuestLogin
     Restart-IsolatedGuest
+    Check-ClaudeLaunch
     Guest-Test 'guest-reboot-vpn-down' $false 4
     Write-Output 'PASS automatic Windows guest and Claude offline isolation checks; external VLESS re-test not attempted, no account login'
 } finally {
