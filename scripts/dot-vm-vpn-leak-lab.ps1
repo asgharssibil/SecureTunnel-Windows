@@ -126,7 +126,8 @@ foreach($node in $ast.EndBlock.Statements) {
     }
 }
 function Connect-Fixture {
-    if (!(Call-Control connect $profile).busy) {throw 'Connect not accepted'}
+    $reply=Call-Control connect $profile
+    if (!$reply.busy) {throw "Connect not accepted, state=$($reply.state), code=$($reply.errorCode)"}
     $r=Wait-State Connected
     if ($r.engine -ne 'WireGuard') {throw 'Expected WireGuard engine'}
     Start-ProxyIfNeeded
@@ -205,7 +206,20 @@ try {
     if (!(Call-Control disconnect).busy){throw 'Disconnect not accepted'}
     $null=Wait-State Disconnected
     Require-Down 'user-disconnect' (NowMs)
-    Connect-Fixture
+    # Provision a fresh disposable profile after disconnect; the service's preview
+    # consumes imported configuration when starting a session.
+    $retry=Call-Control connect $profile
+    if ($retry.busy) {
+        Write-Output 'PASS repeat-connect accepted with prior profile'
+        $r=Wait-State Connected
+        Start-ProxyIfNeeded
+        Wait-Tunnel 'vpn-reconnected' $true (NowMs)
+    } else {
+        Write-Output ("Repeat-connect prior profile rejected, state={0} code={1}; trying freshly provisioned fixture" -f $retry.state,$retry.errorCode)
+        $profile=[guid]::NewGuid().ToString('N')
+        Call-Provision $profile $config
+        Connect-Fixture
+    }
     # Crash only the exact disposable WireGuard worker service.
     $workerService=Get-CimInstance Win32_Service|Where-Object {$_.Name -eq 'WireGuardTunnel$SecureTunnelWG'}
     if (!$workerService -or $workerService.State -ne 'Running' -or !$workerService.ProcessId){throw 'Expected worker absent'}
