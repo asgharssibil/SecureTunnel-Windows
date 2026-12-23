@@ -83,7 +83,7 @@
             <TextBox x:Name="VmIso" IsReadOnly="True"/>
           </DockPanel>
           <Button Content="Get Windows ISO (opens Microsoft's website)" Click="VmGetIsoClick" HorizontalAlignment="Left"/>
-          <CheckBox x:Name="VmAuto" IsChecked="True" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (recommended; takes 20 to 40 minutes)"/>
+          <CheckBox x:Name="VmAuto" IsChecked="False" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (experimental, creates a disposable local administrator)"/>
           <Button x:Name="VmCreate" Content="Create VM (administrator permission)" Click="VmCreateClick"/>
           <TextBlock x:Name="VmStatus" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel>

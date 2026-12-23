@@ -14,6 +14,8 @@ try {
   foreach ($n in @('SecureTunnel.Desktop.exe','SecureTunnel.Service.exe','SecureTunnel.Profiles.exe','manifest.json','unins000.exe','tools\vm-isolation\New-AgentVM.ps1','tools\vm-isolation\Manage-AgentNetwork.ps1')) {
     if (!(Test-Path -LiteralPath (Join-Path $root $n) -PathType Leaf)) { throw "Installed file absent: $n" }
   }
+  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./scripts/test-vm-preview.ps1 -Root $root
+  if ($LASTEXITCODE) { throw 'Installed VM helper regression failed' }
   $s = Get-Service -Name $serviceName
   try { $s.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running,[TimeSpan]::FromSeconds(15)) } finally { $s.Dispose() }
   $pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.','SecureTunnel.Windows.Control.v1',[System.IO.Pipes.PipeDirection]::InOut,[System.IO.Pipes.PipeOptions]::Asynchronous,[System.Security.Principal.TokenImpersonationLevel]::Identification)

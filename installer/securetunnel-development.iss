@@ -1,6 +1,6 @@
 ; Restricted CI preview, not production release. The service is status-only.
 #define AppName "SecureTunnel Windows Development"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.1"
 [Setup]
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}
@@ -28,7 +28,7 @@ Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 [Tasks]
 ; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
 ; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.
-Name: "hyperv"; Description: "Turn on Hyper-V (needed to create the isolated virtual machine; Windows asks you to restart afterwards)"; Check: HyperVCanBeEnabled
+Name: "hyperv"; Description: "Turn on Hyper-V (needed to create the isolated virtual machine; Windows asks you to restart afterwards)"; Flags: unchecked; Check: HyperVCanBeEnabled
 [Icons]
 Name: "{group}\SecureTunnel Development"; Filename: "{app}\SecureTunnel.Desktop.exe"
 Name: "{group}\Uninstall SecureTunnel Development"; Filename: "{uninstallexe}"
@@ -98,7 +98,7 @@ begin
       RaiseException('Development status service could not be registered.')
     else if Code <> 0 then
       RaiseException('Development status service rejected registration. Existing services were not overwritten.');
-    if WizardIsTaskSelected('hyperv') then
+    if HyperVCanBeEnabled and (WizardIsTaskSelected('hyperv') or (WizardSilent and (ExpandConstant('{param:EnableHyperV|0}') = '1'))) then
       EnableHyperV;
   end;
 end;

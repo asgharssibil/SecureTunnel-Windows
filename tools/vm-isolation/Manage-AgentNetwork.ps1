@@ -137,6 +137,11 @@ function Assert-Inputs {
     foreach ($a in @($HostAddress, $VMAddress)) {
         if (-not (Test-PrivateIPv4 $a)) { throw "Address $a is not a private IPv4 address (10/8, 172.16/12, 192.168/16)." }
     }
+    foreach ($a in @($HostAddress,$VMAddress)) {
+        $size = [Math]::Pow(2, 32 - $PrefixLength)
+        $part = (Get-AddressValue $a) % $size
+        if ($part -eq 0 -or $part -eq ($size - 1) -or $a -match '(^|\.)0[0-9]') { throw 'Use canonical unicast host addresses.' }
+    }
     if ($HostAddress -eq $VMAddress) { throw 'HostAddress and VMAddress must differ.' }
     if (-not (Test-SameSubnet $HostAddress $VMAddress $PrefixLength)) { throw 'HostAddress and VMAddress are not in the same subnet.' }
 }
@@ -152,7 +157,7 @@ function Add-Result([System.Collections.Generic.List[object]]$List, [string]$Che
 }
 
 function Get-OverlappingNat {
-    $nats = @(Get-NetNat -ErrorAction SilentlyContinue)
+    $nats = @(Get-NetNat -ErrorAction Stop)
     return @($nats | Where-Object { $_.InternalIPInterfaceAddressPrefix -and (Test-PrefixOverlap $_.InternalIPInterfaceAddressPrefix $HostAddress $PrefixLength) })
 }
 
@@ -171,20 +176,23 @@ function Invoke-Setup {
     Assert-Inputs
     Assert-HyperV
 
-    $overlap = Get-OverlappingNat
+    $overlap = @(Get-OverlappingNat)
     if ($overlap.Count -gt 0) {
         throw "A NetNat object overlaps $HostAddress/$PrefixLength ($($overlap[0].Name)). Remove it or choose another subnet: a NAT would route the VM to the internet."
     }
-    if ((Get-Service -Name SharedAccess -ErrorAction SilentlyContinue).Status -eq 'Running') {
+    $sharing = Get-Service -Name SharedAccess -ErrorAction SilentlyContinue
+    if ($sharing -and $sharing.Status -eq 'Running') {
         Write-Warning 'Internet Connection Sharing (SharedAccess) is running. Make sure it is not shared to this switch.'
     }
 
+    $ownerTag = 'SecureTunnel isolated LAN v1'
     $existing = Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue
     if ($existing) {
+        if ($existing.Notes -ne $ownerTag) { throw 'Switch name already in use. Choose a new switch name.' }
         if ($existing.SwitchType -ne 'Internal') { throw "Switch '$SwitchName' exists and is of type $($existing.SwitchType), not Internal." }
     }
     elseif ($PSCmdlet.ShouldProcess($SwitchName, 'Create Internal virtual switch')) {
-        New-VMSwitch -Name $SwitchName -SwitchType Internal | Out-Null
+        New-VMSwitch -Name $SwitchName -SwitchType Internal -Notes $ownerTag | Out-Null
     }
 
     if (-not $PSCmdlet.ShouldProcess($HostAlias, 'Configure host adapter (static address, no gateway, no forwarding, no IPv6, no DNS)')) { return }
@@ -200,7 +208,7 @@ function Invoke-Setup {
     $current = @(Get-NetIPAddress -InterfaceAlias $HostAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike '169.254.*' })
     foreach ($c in $current) {
-        if ($c.IPAddress -ne $HostAddress) { Remove-NetIPAddress -InterfaceAlias $HostAlias -IPAddress $c.IPAddress -Confirm:$false }
+        if ($c.IPAddress -ne $HostAddress -or $c.PrefixLength -ne $PrefixLength) { throw 'The host adapter already has a different IP configuration.' }
     }
     if (-not ($current | Where-Object { $_.IPAddress -eq $HostAddress })) {
         # No -DefaultGateway on purpose: this adapter must never become a route to anything.
@@ -223,7 +231,11 @@ function Invoke-Setup {
     # One narrow allow rule. Windows Firewall blocks all other inbound traffic on a profile whose
     # default inbound action is Block; Verify checks that. No explicit block rule is added because
     # a block rule would also override this allow rule.
-    Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $prior = Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue
+    if ($prior) {
+        if ($prior.Group -ne $RuleGroup) { throw 'Firewall rule name already in use.' }
+        $prior | Remove-NetFirewallRule -Confirm:$false
+    }
     New-NetFirewallRule -Name $RuleName -DisplayName "SecureTunnel agent proxy ($SwitchName)" -Group $RuleGroup `
         -Direction Inbound -Action Allow -Protocol TCP -LocalAddress $HostAddress -LocalPort $ProxyPort `
         -RemoteAddress $VMAddress -InterfaceAlias $HostAlias -Profile Any | Out-Null
@@ -238,21 +250,38 @@ function Invoke-Setup {
     Write-Host "  4. Run:  .\Manage-AgentNetwork.ps1 -Action Verify$(if ($VMName) { " -VMName $VMName" })  and then the manual checks in docs/VM_ISOLATION.md."
 }
 
+function Assert-ProxyAcl([object[]]$Rules) {
+    if ($Rules.Count -ne 4) { throw 'Expected exactly four Hyper-V port ACLs.' }
+    foreach ($d in 'Inbound','Outbound') {
+        $allow = @($Rules | Where-Object { $_.Direction -eq $d -and $_.Action -eq 'Allow' -and $_.Weight -eq 100 })
+        $deny = @($Rules | Where-Object { $_.Direction -eq $d -and $_.Action -eq 'Deny' -and $_.Weight -eq 1 })
+        if ($allow.Count -ne 1 -or $deny.Count -ne 1) { throw "Missing $d ACL." }
+        $a = $allow[0]
+        if ($a.Protocol -notin 'TCP','6' -or "$($a.RemotePort)" -ne "$ProxyPort" -or
+            $a.RemoteIPAddress -notin $HostAddress,"$HostAddress/32" -or
+            $a.LocalIPAddress -notin $VMAddress,"$VMAddress/32") { throw "Unexpected $d proxy ACL." }
+        foreach ($field in 'Protocol','LocalIPAddress','RemoteIPAddress','LocalPort','RemotePort') {
+            if ("$($deny[0].$field)" -notin '','Any','*') { throw "Restricted $d deny rule." }
+        }
+    }
+}
+
 function Invoke-VMSetup {
+    if ((Get-VM -Name $VMName).State -ne 'Off') { throw 'Power off the VM before changing its network.' }
     $nic = Get-VMSingleAdapter $VMName
+    if ($nic.SwitchName -and $nic.SwitchName -ne $SwitchName) { throw 'Adapter belongs to another switch.' }
     if ($PSCmdlet.ShouldProcess($VMName, "Connect its network adapter to '$SwitchName' and restrict it with port ACLs")) {
-        Connect-VMNetworkAdapter -VMNetworkAdapter $nic -SwitchName $SwitchName
-        # Stop the guest from spoofing other addresses or acting as a router/DHCP server.
+        if ($nic.SwitchName) { Disconnect-VMNetworkAdapter -VMNetworkAdapter $nic }
         Set-VMNetworkAdapter -VMNetworkAdapter $nic -MacAddressSpoofing Off -DhcpGuard On -RouterGuard On
-
-        # Replace any ACLs left by an earlier run so the result is exactly the four rules below.
-        Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction SilentlyContinue | Remove-VMNetworkAdapterExtendedAcl
-        # Higher weight is evaluated first (check the result below on your Windows build).
-        Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Allow -Direction Outbound -RemoteIPAddress $HostAddress -Weight 100 -Stateful $true
-        Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Allow -Direction Inbound -RemoteIPAddress $HostAddress -Weight 100 -Stateful $true
-        Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Deny -Direction Outbound -Weight 1
-        Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Deny -Direction Inbound -Weight 1
-
+        $old = @(Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction Stop)
+        if ($old.Count -eq 0) {
+            foreach ($direction in 'Inbound','Outbound') {
+                Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Deny -Direction $direction -Weight 1
+                Add-VMNetworkAdapterExtendedAcl -VMName $VMName -Action Allow -Direction $direction -Protocol TCP -LocalIPAddress $VMAddress -RemoteIPAddress $HostAddress -RemotePort "$ProxyPort" -Weight 100
+            }
+        }
+        Assert-ProxyAcl @(Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction Stop)
+        Connect-VMNetworkAdapter -VMNetworkAdapter $nic -SwitchName $SwitchName
         Write-Host 'Resulting extended ACLs (review them):'
         Get-VMNetworkAdapterExtendedAcl -VMName $VMName | Format-Table Direction, Action, RemoteIPAddress, Weight, Stateful -AutoSize | Out-Host
     }
@@ -288,7 +317,7 @@ function Invoke-Verify {
     $gw = @(Get-NetRoute -InterfaceAlias $HostAlias -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0', '::/0' })
     if ($gw.Count -eq 0) { Add-Result $r 'Default route' 'PASS' 'none on the VM switch adapter' } else { Add-Result $r 'Default route' 'FAIL' 'a default route points at the VM switch adapter' }
 
-    $nat = Get-OverlappingNat
+    $nat = @(Get-OverlappingNat)
     if ($nat.Count -eq 0) { Add-Result $r 'NAT' 'PASS' 'no NetNat overlaps the subnet' } else { Add-Result $r 'NAT' 'FAIL' "NetNat '$($nat[0].Name)' overlaps the subnet" }
 
     $ics = Get-Service -Name SharedAccess -ErrorAction SilentlyContinue
@@ -314,7 +343,8 @@ function Invoke-Verify {
             if ($nic.SwitchName -eq $SwitchName) { Add-Result $r 'VM adapter' 'PASS' "single adapter on $SwitchName" } else { Add-Result $r 'VM adapter' 'FAIL' "adapter is on '$($nic.SwitchName)'" }
             if ($nic.MacAddressSpoofing -eq 'Off' -and $nic.DhcpGuard -eq 'On' -and $nic.RouterGuard -eq 'On') { Add-Result $r 'VM port guards' 'PASS' 'spoofing off, DHCP guard on, router guard on' } else { Add-Result $r 'VM port guards' 'FAIL' 'MAC spoofing, DHCP guard or router guard not as expected' }
             $acls = @(Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction SilentlyContinue)
-            if ($acls.Count -eq 4) { Add-Result $r 'VM port ACLs' 'PASS' '4 rules present (review them with Get-VMNetworkAdapterExtendedAcl)' } else { Add-Result $r 'VM port ACLs' 'FAIL' "expected 4 rules, found $($acls.Count)" }
+            Assert-ProxyAcl $acls
+            Add-Result $r 'VM port ACLs' 'PASS' 'Proxy-only TCP allow and default deny in both directions'
         }
         catch { Add-Result $r 'VM' 'FAIL' $_.Exception.Message }
     }
@@ -332,15 +362,23 @@ function Invoke-Verify {
 
 function Invoke-Remove {
     Assert-HyperV
+    $sw = Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue
+    if (!$sw -or $sw.SwitchType -ne 'Internal' -or $sw.Notes -ne 'SecureTunnel isolated LAN v1') { throw 'Not a SecureTunnel switch.' }
+    $attached = @(Get-VM | Get-VMNetworkAdapter | Where-Object { $_.SwitchName -eq $SwitchName -and $_.VMName -ne $VMName })
+    if ($attached.Count) { throw 'Other VMs are attached to this switch.' }
     if ($VMName) {
         $vm = Get-VM -Name $VMName -ErrorAction SilentlyContinue
+        if ($vm) {
+            if ($vm.State -ne 'Off' -or (Get-VMSingleAdapter $VMName).SwitchName -ne $SwitchName) { throw 'Check VM and switch ownership first.' }
+            Assert-ProxyAcl @(Get-VMNetworkAdapterExtendedAcl -VMName $VMName)
+        }
         if ($vm -and $PSCmdlet.ShouldProcess($VMName, 'Remove extended ACLs and disconnect its network adapter')) {
             Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction SilentlyContinue | Remove-VMNetworkAdapterExtendedAcl
             Get-VMNetworkAdapter -VM $vm | Disconnect-VMNetworkAdapter
         }
     }
     $rules = @(Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue)
-    if ($rules.Count -gt 0 -and $PSCmdlet.ShouldProcess($RuleName, 'Remove firewall rule')) { $rules | Remove-NetFirewallRule }
+    if ($rules.Count -eq 1 -and $rules[0].Group -eq $RuleGroup -and $PSCmdlet.ShouldProcess($RuleName, 'Remove firewall rule')) { $rules | Remove-NetFirewallRule }
     $sw = Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue
     if ($sw -and $sw.SwitchType -eq 'Internal' -and $PSCmdlet.ShouldProcess($SwitchName, 'Remove Internal virtual switch')) {
         Remove-VMSwitch -Name $SwitchName -Force

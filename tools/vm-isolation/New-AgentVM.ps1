@@ -13,8 +13,8 @@
     Create:
       * Checks that Hyper-V is available and that the ISO is an existing .iso file.
       * Role Agent: makes sure the isolated switch exists by running
-        Manage-AgentNetwork.ps1 -Action Setup (Internal switch, no NAT), creates the VM,
-        then runs Setup again with -VMName so the VM's single adapter is attached with
+        Manage-AgentNetwork.ps1 -Action Setup (Internal switch, no NAT)
+        after creating the powered-off VM with -VMName so the VM's single adapter is attached with
         the restricting port ACLs. The VM can only reach the host proxy address.
       * Role Lab: creates the VM with NO network connection (attach one yourself to a
         controlled lab peer, see docs/WFP_RECOVERY_LAB.md).
@@ -34,8 +34,8 @@
       * Role Agent: a first-logon script inside the VM sets the static address, no gateway,
         no DNS, IPv6 off, and points WinHTTP/WinINET and HTTP(S)_PROXY at the host proxy
         address. Nothing else is reachable. Role Lab: no network configuration at all.
-      * Presses a key for the "Press any key to boot from CD or DVD" prompt, waits for the
-        guest to power itself off after first logon, removes both DVDs and the answer ISO
+      * Presses a key for the "Press any key to boot from CD or DVD" prompt, checks the first-logon marker
+        over PowerShell Direct and requests a clean shutdown, removes both DVDs and the answer ISO
         (it contains the password), takes a checkpoint and starts the VM.
       * Does NOT supply a licence key. Windows stays unactivated until you activate it.
         If the ISO asks for a product key, click "I don't have a product key" in the VM
@@ -302,6 +302,7 @@ function New-AnswerXml($Choice, [string]$Password) {
       </UserAccounts>
       <AutoLogon>
         <Enabled>true</Enabled>
+        <LogonCount>1</LogonCount>
         <Username>agent</Username>
         <Password><Value>@@PASSWORD@@</Value><PlainText>true</PlainText></Password>
       </AutoLogon>
@@ -322,10 +323,14 @@ function New-AnswerXml($Choice, [string]$Password) {
 function New-FirstLogonScript([bool]$Network) {
     $template = @'
 # Written by SecureTunnel New-AgentVM.ps1. Runs once inside the new VM at first logon.
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 $network = @@NETWORK@@
 try {
     Start-Transcript -Path 'C:\Windows\Temp\securetunnel-firstlogon.log' -Force | Out-Null
+    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    Set-ItemProperty $winlogon -Name AutoLogonCount -Type DWord -Value 0
+    Set-ItemProperty $winlogon -Name AutoAdminLogon -Value '0'
+    if ((Get-Item $winlogon).GetValueNames() -contains 'DefaultPassword') { Remove-ItemProperty $winlogon -Name DefaultPassword }
     if ($network) {
         $nic = $null
         for ($i = 0; $i -lt 30 -and -not $nic; $i++) {
@@ -333,16 +338,17 @@ try {
             if (-not $nic) { Start-Sleep -Seconds 2 }
         }
         if ($nic) {
-            Set-NetIPInterface -InterfaceIndex $nic.ifIndex -Dhcp Disabled
+            Set-NetIPInterface -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -Dhcp Disabled
             Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
             New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress '@@VMADDR@@' -PrefixLength @@PREFIX@@ | Out-Null
             Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ResetServerAddresses
-            Disable-NetAdapterBinding -Name $nic.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue
+            Disable-NetAdapterBinding -Name $nic.Name -ComponentID ms_tcpip6 -ErrorAction Stop
         }
-        else { Write-Output 'No Hyper-V network adapter found; the network was not configured.' }
+        else { throw 'No active Hyper-V network adapter.' }
 
         $proxy = '@@HOST@@:@@PORT@@'
         & netsh.exe winhttp set proxy "proxy-server=$proxy" 'bypass-list=<local>' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'WinHTTP could not be configured.' }
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
         Set-ItemProperty -Path $key -Name ProxyEnable -Value 1 -Type DWord
         Set-ItemProperty -Path $key -Name ProxyServer -Value $proxy -Type String
@@ -350,11 +356,12 @@ try {
         foreach ($n in 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') { [Environment]::SetEnvironmentVariable($n, "http://$proxy", 'Machine') }
         [Environment]::SetEnvironmentVariable('NO_PROXY', 'localhost,127.0.0.1', 'Machine')
     }
+    Set-Content -LiteralPath 'C:\Windows\Temp\securetunnel-ready.txt' -Value 'setup-v1' -Encoding Ascii
 }
-catch { Write-Output ('First logon setup error: ' + $_.Exception.Message) }
+catch { Write-Output ('First logon setup error: ' + $_.Exception.Message); exit 1 }
 finally {
     try { Stop-Transcript | Out-Null } catch { }
-    & shutdown.exe /s /t 15 /c 'SecureTunnel VM setup finished'
+
 }
 '@
     $flag = if ($Network) { '$true' } else { '$false' }
@@ -387,6 +394,7 @@ namespace SecureTunnel {
                     for (int i = 0; i < totalBlocks; i++) {
                         input.Read(buffer, blockSize, counter);
                         int read = Marshal.ReadInt32(counter);
+                        if (read != blockSize) throw new EndOfStreamException();
                         output.Write(buffer, 0, read);
                     }
                 }
@@ -427,37 +435,31 @@ function Send-BootKeys([string]$VMName, [int]$Seconds) {
     }
 }
 
-function Wait-GuestInstall([string]$VMName, [int]$TimeoutMinutes) {
-    # Done when the installed Windows has been seen alive (heartbeat) and the VM is then Off
-    # on two checks in a row (the first-logon script shuts it down). Restarts during Setup
-    # are guest resets and keep the VM Running.
+function Wait-GuestInstall([guid]$VMId, [int]$TimeoutMinutes, [pscredential]$Credential) {
+    # Never infer success from disk size, heartbeats or a manual power-off.
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
-    $sawHeartbeat = $false
-    $offChecks = 0
-    $ticks = 0
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 10
-        $ticks++
-        if (($ticks % 6) -eq 0) { Write-Host '.' -NoNewline }
-        $vm = Get-VM -Name $VMName
-        if ($vm.State -eq 'Running') {
-            $offChecks = 0
-            if (-not $sawHeartbeat -and ("$($vm.Heartbeat)" -like 'Ok*')) {
-                $sawHeartbeat = $true
-                Write-Host ''
-                Write-Host 'Windows has started inside the VM; waiting for its first-logon setup to finish.'
+        $state = Get-VM -Id $VMId
+        if ($state.State -eq 'Off') { throw 'The VM was powered off before successful setup was verified.' }
+        if ($state.State -ne 'Running' -or "$($state.Heartbeat)" -notlike 'Ok*') { continue }
+        $job = $null
+        try {
+            $job = Invoke-Command -VMId $VMId -Credential $Credential -AsJob -ErrorAction Stop -ScriptBlock {
+                Get-Content -LiteralPath 'C:\Windows\Temp\securetunnel-ready.txt' -ErrorAction SilentlyContinue
             }
-        }
-        elseif ($vm.State -eq 'Off' -and $sawHeartbeat) {
-            $offChecks++
-            if ($offChecks -ge 2) { Write-Host ''; return $true }
-        }
+            if (-not (Wait-Job -Job $job -Timeout 30)) { continue }
+            $marker = Receive-Job -Job $job -ErrorAction Stop
+        } catch { continue }
+        finally { if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue } }
+        if ($marker -ceq 'setup-v1') { return $true }
     }
-    Write-Host ''
     return $false
 }
 
 try {
+    if ($Name -match '[. ]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') { throw 'Choose a valid Windows VM and folder name.' }
+    if ($WhatIfPreference) { Write-Host "What if: $Action VM $Name"; Complete-Script 0 }
     Assert-HyperV
     $here = Split-Path -Parent $MyInvocation.MyCommand.Path
     $network = Join-Path $here 'Manage-AgentNetwork.ps1'
@@ -473,6 +475,7 @@ try {
 
             $choice = $null
             if ($Unattended) {
+                if (-not (Get-Command Invoke-Command).Parameters.ContainsKey('VMId')) { throw 'PowerShell Direct is required for automatic installation.' }
                 $choice = Get-WindowsImageChoice -Iso $IsoPath -Requested $ImageIndex
                 Write-Host "Windows edition that will be installed: $($choice.Name) (image $($choice.Index), language $($choice.Language))"
             }
@@ -493,14 +496,14 @@ try {
             if ($Unattended) { Write-Host 'Windows will be installed automatically onto the new empty virtual disk only (not on this PC). This can take 20 to 40 minutes.' }
             if (-not (Get-Confirmation 'This changes Hyper-V settings on this PC.')) { Write-Host 'Cancelled.'; Complete-Script 2 }
 
-            if ($Role -eq 'Agent') {
-                & $network -Action Setup -SwitchName $SwitchName -HostAddress $HostAddress -VMAddress $VMAddress -PrefixLength $PrefixLength -ProxyPort $ProxyPort -Confirm:$false
-            }
 
-            New-Item -ItemType Directory -Path (Split-Path -Parent $diskPath) -Force | Out-Null
+            $folder = Split-Path -Parent $diskPath
+            if (Test-Path -LiteralPath $folder) { throw 'The VM folder already exists. Choose a different name.' }
+            New-Item -ItemType Directory -Path $folder | Out-Null
             New-VHD -Path $diskPath -SizeBytes ([int64]$DiskGB * 1GB) -Dynamic | Out-Null
             $vm = New-VM -Name $Name -Generation 2 -MemoryStartupBytes ([int64]$MemoryGB * 1GB) -VHDPath $diskPath
             $script:CreatedVm = $Name
+            Set-VM -VM $vm -Notes 'SecureTunnel AgentVM v1'
             Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
             Set-VMProcessor -VM $vm -Count $CpuCount
             Set-VM -VM $vm -AutomaticCheckpointsEnabled $false -CheckpointType Standard
@@ -515,6 +518,7 @@ try {
             $password = $null
             if ($Unattended) {
                 $password = New-RandomPassword
+                $script:AnswerIso = $answerIsoPath
                 $answerXml = New-AnswerXml -Choice $choice -Password $password
                 $firstLogon = New-FirstLogonScript -Network ($Role -eq 'Agent')
                 New-AnswerIso -Path $answerIsoPath -AnswerXml $answerXml -FirstLogon $firstLogon
@@ -545,7 +549,8 @@ try {
                 Start-Sleep -Seconds 2
                 [void](Send-BootKeys -VMName $Name -Seconds 25)
                 Write-Host "Waiting for the installation (up to $InstallTimeoutMinutes minutes). Do not close this window."
-                $finished = Wait-GuestInstall -VMName $Name -TimeoutMinutes $InstallTimeoutMinutes
+                $cred = [pscredential]::new('agent', (ConvertTo-SecureString $password -AsPlainText -Force))
+                $finished = Wait-GuestInstall -VMId $vm.Id -TimeoutMinutes $InstallTimeoutMinutes -Credential $cred
                 if (-not $finished) {
                     Write-Host ''
                     Write-Host "The installation did not report completion within $InstallTimeoutMinutes minutes." -ForegroundColor Yellow
@@ -553,19 +558,11 @@ try {
                     Complete-Script 3
                 }
 
-                # A VM that was merely switched off must not be mistaken for a finished install:
-                # an installed Windows needs well over 4 GB on the virtual disk.
-                $vhdInfo = Get-VHD -Path $diskPath
-                if ($vhdInfo.FileSize -lt 4GB) {
-                    Write-Host ''
-                    Write-Host "The VM is off but its disk holds only $([math]::Round($vhdInfo.FileSize / 1MB)) MB, so Windows does not look installed." -ForegroundColor Yellow
-                    Write-Host "Nothing was cleaned up. Start the VM again and watch its console. Delete $answerIsoPath yourself when you are done (it contains the generated password)." -ForegroundColor Yellow
-                    Complete-Script 3
-                }
-
-                $vm = Get-VM -Name $Name
+                Stop-VM -VM $vm -Confirm:$false
+                $vm = Get-VM -Id $vm.Id
+                if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
                 Get-VMDvdDrive -VM $vm | Remove-VMDvdDrive -Confirm:$false
-                Remove-Item -LiteralPath $answerIsoPath -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $answerIsoPath -Force -ErrorAction Stop
                 $disk = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1
                 Set-VMFirmware -VM $vm -FirstBootDevice $disk
                 $label = if ($Role -eq 'Lab') { 'pre-test ' } else { 'clean install ' }
@@ -575,9 +572,9 @@ try {
 
                 Write-Host ''
                 Write-Host "VM '$Name' is installed and running. A checkpoint '$label' was taken before first use."
-                Write-Host 'Sign-in: user "agent" (signs in automatically). Password, shown only now:'
+                Write-Host 'Sign-in: user "agent". Save this password now:'
                 Write-Host "    $password" -ForegroundColor Green
-                Write-Host 'Write it down if you need it; it is not stored anywhere else.'
+                Write-Host 'Automatic sign-in for setup is disabled now.'
                 if ($Role -eq 'Agent') {
                     Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the host proxy)."
                     Write-Host 'There is NO internet in the VM until a proxy listens there. This tool does not start that proxy and does not connect a VPN.' -ForegroundColor Yellow
@@ -595,12 +592,22 @@ try {
         }
         'Remove' {
             $vm = Get-VM -Name $Name
-            $disks = @(Get-VMHardDiskDrive -VM $vm | ForEach-Object { $_.Path })
+            if ($vm.Notes -ne 'SecureTunnel AgentVM v1') { throw 'Refusing to remove an unmarked VM.' }
+            $folder = Join-Path (Get-VMHost).VirtualMachinePath $Name
+            $ownDisk = Join-Path $folder "$Name.vhdx"
+            $answer = Join-Path $folder "$Name-answer.iso"
+            if ($DeleteDisk -and ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected folder junction.' }
             if (-not (Get-Confirmation "This deletes VM '$Name'$(if ($DeleteDisk) { ' and its disk files' }).")) { Write-Host 'Cancelled.'; Complete-Script 2 }
             if ($vm.State -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force }
             Get-VMSnapshot -VM $vm -ErrorAction SilentlyContinue | Remove-VMSnapshot
+            if ($DeleteDisk) {
+                $disks = @(Get-VMHardDiskDrive -VM $vm)
+                if ($disks.Count -ne 1 -or $disks[0].Path -ne $ownDisk) { throw 'Check virtual disk ownership and wait for checkpoint merging.' }
+            }
             Remove-VM -VM $vm -Force
-            if ($DeleteDisk) { foreach ($d in $disks) { if ($d -and (Test-Path -LiteralPath $d)) { Remove-Item -LiteralPath $d -Force } } }
+            if ($DeleteDisk) {
+                foreach ($d in @($ownDisk,$answer)) { if (Test-Path -LiteralPath $d -PathType Leaf) { Remove-Item -LiteralPath $d -Force } }
+            }
             Write-Host "VM '$Name' removed."
         }
     }
