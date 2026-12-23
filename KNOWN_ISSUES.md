@@ -1,4 +1,9 @@
-# Known issues
+# Preview 0.2.1
+
+The optional native service enables experimental numeric-endpoint connections. Only service-process WFP rules are applied. Other applications and VMs have no system-wide kill switch. Adapter and routing checks do not prove internet connectivity. Full remote transfer, DNS and IPv6 leak testing, reboot recovery and automatic guest setup are unqualified. The separate status-only service still has no connection controls. No production signing or update channel.
+
+## Historical development notes
+
 
 Development only. AWG S4 regression, native three-engine scoped route switching, scoped WFP IPv4/IPv6 payload enforcement, exact WFP readback and process-exit recovery all passed (8511946). New live committed-policy verification and recovery from missing rules await CI. Scope remains limited to the test executable. No system-wide kill switch, boot-time or reboot qualification yet. Main service still refuses production VPN connections. Need protected installer-owned directories, global and packet-layer rules, actual end-to-end remote data-path validation, DNS leakage tests, split tunneling, GUI control, QR/browser, signed installer/update. No stable release authorized.
 

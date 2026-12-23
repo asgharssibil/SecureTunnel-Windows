@@ -41,3 +41,8 @@ try {
   if ($r.profiles) { throw 'Delete failed' }
   Write-Output 'Profile helper stdin import, deduplication, persistence and deletion: PASS'
 } finally { Remove-Item -LiteralPath $base -Recurse -Force }
+
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+  & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./scripts/test-agent-vm.ps1
+  if ($LASTEXITCODE -ne 0) { throw 'Hyper-V Agent smoke test failed' }
+}
