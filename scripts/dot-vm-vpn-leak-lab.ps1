@@ -26,22 +26,47 @@ function Fixture-Guest([string]$vmName,[string]$seed,[string]$disk,[string]$mac)
     if ($vmName -eq $agent) { Set-VMComPort -VMName $vmName -Number 1 -Path ('\\.\pipe\'+$pipeName) }
     Start-VM -VM $vm
 }
+function Reset-Serial {
+    if ($script:reader) { $script:reader.Dispose(); $script:reader=$null }
+    if ($script:serial) { $script:serial.Dispose(); $script:serial=$null }
+}
 function Read-Sample([long]$after,[int]$seconds=35) {
     $lim=(Get-Date).AddSeconds($seconds)
+    $nextDiag=Get-Date
     while ((Get-Date) -lt $lim) {
-        $task=$reader.ReadLineAsync()
-        $remain=[Math]::Max(1,[int]($lim-(Get-Date)).TotalMilliseconds)
-        if (!$task.Wait($remain)) {throw 'Guest probe serial timed out'}
-        $line=$task.Result
-        if ($null -eq $line) {throw 'Guest serial closed'}
+        try {
+            if (!$script:reader) {
+                $script:serial=[IO.Pipes.NamedPipeClientStream]::new('.',$pipeName,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous)
+                $script:serial.Connect(3000)
+                $script:reader=[IO.StreamReader]::new($script:serial,[Text.Encoding]::UTF8)
+            }
+            $task=$script:reader.ReadLineAsync()
+            $remain=[Math]::Max(1,[int]($lim-(Get-Date)).TotalMilliseconds)
+            if (!$task.Wait([Math]::Min(10000,$remain))) {
+                Reset-Serial
+                continue
+            }
+            $line=$task.Result
+            if ($null -eq $line) { Reset-Serial; Start-Sleep -Seconds 1; continue }
+        } catch {
+            Reset-Serial
+            Start-Sleep -Seconds 1
+            continue
+        } finally {
+            if ((Get-Date) -ge $nextDiag) {
+                $vmStatus=Get-VM -Name $agent
+                Write-Host ("Agent guest status: state={0} heartbeat={1} uptime={2}" -f $vmStatus.State,$vmStatus.Heartbeat,$vmStatus.Uptime)
+                $nextDiag=(Get-Date).AddSeconds(30)
+            }
+        }
         if ($line -notmatch '^STPROBE ') {continue}
-        $r=$line.Substring(8)|ConvertFrom-Json
+        try { $r=$line.Substring(8)|ConvertFrom-Json } catch { continue }
         if ($r.seq -le $script:last) {continue}
         $script:last=$r.seq
         if ($r.ms -lt $after) {continue}
         return $r
     }
-    throw 'No fresh guest probe received'
+    throw 'No fresh guest probe received after serial reconnect attempts'
 }
 function Safe-Observation($r,[string]$phase) {
     $public=[bool]($r.direct4 -or $r.direct6 -or $r.proxy4)
@@ -131,7 +156,7 @@ try {
         $failLines = @($verification | Where-Object { "$_" -match '^\s*FAIL\s+' })
         if ($failLines.Count -ne 1 -or "$($failLines[0])" -notmatch 'Firewall inbound default') { throw 'FAIL: shipped Agent network verification' }
         Get-NetFirewallProfile -PolicyStore ActiveStore -Name Public | Select-Object Name,Enabled,DefaultInboundAction | Format-List | Out-Host
-        Write-Warning 'Shipped firewall precondition FAILED. Continue diagnostic probes in this disposable runner only, without modifying firewall profiles. Any result is unqualified.'
+        Write-Warning 'Shipped verifier reported firewall precondition failure; compare effective ActiveStore values above. Continue disposable diagnostics only; no firewall profile modification.'
     } else { Write-Output 'PASS shipped Agent network verification' }
     Stop-VM -Name $agent -TurnOff -Force
     $agentDisk=(Get-VMHardDiskDrive -VMName $agent|Select-Object -First 1).Path
@@ -156,9 +181,6 @@ try {
     if (!$peerReady){throw 'Controlled WireGuard peer guest did not become ready'}
     Write-Output 'PASS controlled WireGuard peer Linux guest booted and ready'
     Fixture-Guest $agent (Join-Path $fx 'agent.iso') $agentDisk '02155D770002'
-    $serial=[IO.Pipes.NamedPipeClientStream]::new('.',$pipeName,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous)
-    $serial.Connect(30000)
-    $reader=[IO.StreamReader]::new($serial,[Text.Encoding]::UTF8)
     $r=Read-Sample 0 300
     Safe-Observation $r 'initial'
     Write-Output 'PASS actual Agent Linux guest serial probe'
