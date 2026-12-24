@@ -266,7 +266,7 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
             $ok4=Echo-Through '198.18.11.7'
             $ok6=Echo-Through '2001:db8:7::1'
             Write-Output "Guest challenge via encrypted peer IPv4=$ok4 IPv6=$ok6"
-            $native=@(& curl.exe --noproxy '*' -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>&1)
+            $native=@(& curl.exe --noproxy '*' -fs --max-time 12 https://1.1.1.1/cdn-cgi/trace)
             Write-Output "Guest system curl exit $LASTEXITCODE"
             $native|Where-Object{"$_" -match '^curl: ' }|ForEach-Object{Write-Output ("System client: "+$_)}
             $client='C:\Windows\Temp\trace.exe'
