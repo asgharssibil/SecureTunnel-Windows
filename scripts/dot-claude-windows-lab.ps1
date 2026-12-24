@@ -87,10 +87,28 @@ function Enable-NextGuestLogin {
     } -ArgumentList $guestPassword
 }
 function Restart-IsolatedGuest {
-    if($session){Remove-PSSession $session;$script:session=$null}
-    Restart-VM -Name $agent -Force
-    Start-Sleep -Seconds 10
+    # Use an actual guest-initiated clean restart to flush registry and task writes.
+    $previousBoot=Invoke-Command -Session $session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime}
+    Invoke-Command -Session $session -ScriptBlock {
+        $key='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $w=Get-ItemProperty $key
+        if($w.AutoAdminLogon -ne '1' -or !$w.DefaultPassword -or $w.DefaultUserName -ne 'agent'){throw 'Guest temporary login config missing before reboot'}
+        $t=Get-ScheduledTask -TaskName DotClaudeLaunch -ErrorAction Stop
+        Write-Output 'PASS guest login settings and task exist before clean reboot'
+        & shutdown.exe /r /t 5 /f
+        if($LASTEXITCODE -ne 0){throw 'Guest shutdown request failed'}
+    }
+    Remove-PSSession $session
+    $script:session=$null
+    Start-Sleep -Seconds 35
     Open-Guest
+    $nextBoot=Invoke-Command -Session $session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime}
+    if($nextBoot -le $previousBoot){throw 'Guest boot time did not advance'}
+    Write-Output 'PASS clean guest reboot confirmed by OS boot time'
+    Invoke-Command -Session $session -ScriptBlock {
+        $t=Get-ScheduledTask -TaskName DotClaudeLaunch -ErrorAction Stop
+        Write-Output 'PASS interactive Claude launch task survived reboot'
+    }
 }
 function Check-ClaudeLaunch {
     $deadline=(Get-Date).AddMinutes(6)
@@ -214,13 +232,15 @@ try {
     Write-Output 'PASS official Claude MSIX provisioned in the actual Windows guest'
     Enable-NextGuestLogin
     Restart-IsolatedGuest
+    Guest-Test 'reboot-before-app-launch' $false 3
     Check-ClaudeLaunch
     Invoke-Command -Session $session -ScriptBlock {Remove-Item C:\Windows\Temp\dot-claude.msix -Force -ErrorAction SilentlyContinue}
     Guest-Test 'claude-no-vpn' $false 4
     Enable-NextGuestLogin
     Restart-IsolatedGuest
+    Guest-Test 'guest-reboot-vpn-down' $false 3
     Check-ClaudeLaunch
-    Guest-Test 'guest-reboot-vpn-down' $false 4
+    Guest-Test 'claude-reboot-vpn-down' $false 4
     Write-Output 'PASS automatic Windows guest and Claude offline isolation checks; external VLESS re-test not attempted, no account login'
 } finally {
     $guestPassword=$null
