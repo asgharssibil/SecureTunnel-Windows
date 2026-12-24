@@ -29,6 +29,10 @@ func RecoverDualScoped(ctx context.Context,dll,digest,scope,path string,ep Resol
 // Caller must establish exclusive service ownership/no active service,
 // pin the protected DLL and journal roots, and supply the original scope.
 // Never create new keys, apply a hold, or delete the recovery journal here.
+func OpenGlobal(dll,digest,scope,path,worker string,ep ResolveDualEndpoint,tun ResolveTunnel)(*DualScoped,error){
+ k,e:=ReadDualJournal(path,scope);if e!=nil{return nil,e}
+ return loadPolicy(dll,digest,worker,k,ep,tun,true)
+}
 func RemoveJournaledDualScoped(ctx context.Context,dll,digest,scope,path string)error{
  k,e:=ReadDualJournal(path,scope);if e!=nil{return e}
  g,e:=NewDualScoped(dll,digest,scope,k,

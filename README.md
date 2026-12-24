@@ -1,3 +1,11 @@
+# SecureTunnel 0.3.0 RC1 for Windows x64
+
+The optional **System-wide kill switch** task installs a Smart WFP policy for numeric sing-box profiles only. Use a disposable VM with a local console and snapshot. Filters can interrupt remote access, DHCP and LAN. This unsigned candidate is not qualified for sensitive traffic. The normal native task still uses a service-only guard. Status-only setup is unchanged.
+
+Global mode starts disarmed. Connect installs persistent IPv4/IPv6 ALE and inbound/outbound transport blocks with exceptions for the pinned worker endpoint and selected tunnel. Unexpected loss retains blocks. After service restart, an existing policy is returned to block-only. Disconnect deliberately releases direct access. Offline recovery via Installed apps removes the owned filters and checks absence before deleting the journal. Keep the installation files for recovery. No boot-time guarantee, guest forwarding protection, public DNS or leak certification. VM isolation must be tested separately.
+
+## Earlier 0.2.1 scope and instructions
+
 # SecureTunnel for Windows • x64 preview 0.2.1
 
 This branch builds a Windows installer for testing. There is **no system-wide kill switch**. The Windows Filtering Platform guard covers the service executable only. Other applications and VM traffic can continue on a physical interface after a failure. The installer is unsigned.

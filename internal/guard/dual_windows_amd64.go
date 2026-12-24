@@ -47,6 +47,9 @@ func NewDualKeys()(DualKeys,error){
  return k,nil
 }
 func NewDualScoped(path,digest,scope string,keys DualKeys,ep ResolveDualEndpoint,tun ResolveTunnel)(*DualScoped,error){
+ return loadPolicy(path,digest,scope,keys,ep,tun,false)
+}
+func loadPolicy(path,digest,scope string,keys DualKeys,ep ResolveDualEndpoint,tun ResolveTunnel,global bool)(*DualScoped,error){
  if ep==nil||tun==nil||!filepath.IsAbs(scope)||filepath.Clean(scope)!=scope{return nil,errors.New("invalid scoped guard construction")}
  for i,v:=range keys{if v==(windows.GUID{}){return nil,errors.New("invalid guard keys")};for j:=0;j<i;j++{if keys[j]==v{return nil,errors.New("duplicate guard keys")}}}
  if unsafe.Sizeof(keys)!=144||unsafe.Sizeof(Identity{})!=24{return nil,errors.New("unexpected guard ABI")}
@@ -59,10 +62,12 @@ func NewDualScoped(path,digest,scope string,keys DualKeys,ep ResolveDualEndpoint
  h,_,_:=load.Call(uintptr(unsafe.Pointer(dll)),0,0x100|0x800);runtime.KeepAlive(dll)
  if h==0{return nil,errors.New("native WFP library unavailable")}
  get:=func(n string)(uintptr,error){return syscall.GetProcAddress(syscall.Handle(h),n)}
- apply,e:=get("STApplyScopedV2");if e!=nil{return nil,e}
- verify,e:=get("STVerifyScopedV2");if e!=nil{return nil,e}
- remove,e:=get("STRemoveScopedV2");if e!=nil{return nil,e}
- absent,e:=get("STVerifyScopedAbsentV2");if e!=nil{return nil,e}
+ suffix:="ScopedV2";absence:="STVerifyScopedAbsentV2"
+ if global {suffix="GlobalV3";absence="STVerifyGlobalAbsentV3"}
+ apply,e:=get("STApply"+suffix);if e!=nil{return nil,e}
+ verify,e:=get("STVerify"+suffix);if e!=nil{return nil,e}
+ remove,e:=get("STRemove"+suffix);if e!=nil{return nil,e}
+ absent,e:=get(absence);if e!=nil{return nil,e}
  // Leave the DLL resident for this process. No concurrent unload is allowed.
  return &DualScoped{keys:keys,scope:name,scopePath:scope,apply:apply,verify:verify,remove:remove,absent:absent,endpoints:ep,tunnel:tun},nil
 }

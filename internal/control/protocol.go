@@ -12,6 +12,7 @@ type Response struct{
  CanConnect bool `json:"canConnect"`
  Busy bool `json:"busy,omitempty"`
  Generation uint64 `json:"generation,omitempty"`
+ GlobalGuard bool `json:"globalGuard,omitempty"`
  RoutePreview bool `json:"routePreview,omitempty"`
  LabMode bool `json:"labMode,omitempty"`
  Engine string `json:"engine,omitempty"`

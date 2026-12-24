@@ -3,7 +3,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 namespace SecureTunnel.Desktop;
-internal record ControlReply(string State,string Protection,bool CanConnect,bool Busy,string? ErrorCode,bool LabMode,bool RoutePreview,string Engine,ulong Generation);
+internal record ControlReply(string State,string Protection,bool CanConnect,bool Busy,string? ErrorCode,bool LabMode,bool RoutePreview,string Engine,ulong Generation,bool GlobalGuard);
 internal static class ControlClient
 {
     public static async Task<ControlReply> RequestAsync(string operation,string? id,CancellationToken token){
@@ -48,6 +48,6 @@ internal static class ControlClient
         if(lab&&protection!="Unverified")throw new InvalidDataException();
         bool preview=root.TryGetProperty("routePreview",out var pv)&&pv.GetBoolean();
         if(preview&&(lab||can||protection!="Unverified"))throw new InvalidDataException();
-        return new(state,protection,can,busy,error,lab,preview,engine,generation);
+        return new(state,protection,can,busy,error,lab,preview,engine,generation,preview&&root.TryGetProperty("globalGuard",out var gg)&&gg.GetBoolean());
     }
 }

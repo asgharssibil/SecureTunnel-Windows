@@ -21,6 +21,14 @@ func NewWithMode(ctx context.Context,g Guard,f Factory,timeout time.Duration,mod
  }
  return m,nil
 }
+// Restore a previously armed Smart policy before exposing the service pipe.
+func(m *Manager)RestoreHold()error{
+ m.operation.Lock();defer m.operation.Unlock()
+ if m.current!=nil||m.mode!=Smart{return errors.New("invalid recovery")}
+ if e:=m.invoke(func(c context.Context)error{return m.guard.Hold(c,Profile{})});e!=nil{return e}
+ m.publish(Guarded,"RECOVERED",Profile{})
+ return nil
+}
 func(m *Manager)Mode()KillMode{return m.mode}
 // Mode is immutable for the lifetime of the manager. The service must stop
 // and reconcile its journal before changing modes; no live implicit release.

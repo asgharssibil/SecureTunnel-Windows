@@ -1,6 +1,6 @@
 ; Preview. Native route support is optional and requires separate connection consent.
 #define AppName "SecureTunnel Windows Development"
-#define AppVersion "0.2.1"
+#define AppVersion "0.3.0-rc1"
 [Setup]
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}
@@ -26,6 +26,7 @@ UsePreviousAppDir=no
 [Files]
 Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Tasks]
+Name: "globalguard"; Description: "System-wide kill switch (isolated VM only, proxy profiles only, may block all network access until Disconnect or uninstall)"; Flags: unchecked
 Name: "native"; Description: "Native VPN preview (automatic Windows service, no system-wide kill switch)"; Flags: unchecked
 ; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
 ; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.
@@ -99,6 +100,8 @@ begin
     InstallMode := '--install-development-status';
     if WizardIsTaskSelected('native') then
       InstallMode := '--install-route-preview';
+    if WizardIsTaskSelected('globalguard') then
+      InstallMode := '--install-global-guard';
     if not Exec(ExpandConstant('{app}\SecureTunnel.Service.exe'), InstallMode, '', SW_HIDE, ewWaitUntilTerminated, Code) then
       RaiseException('Development status service could not be registered.')
     else if Code <> 0 then

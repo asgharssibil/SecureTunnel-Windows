@@ -59,3 +59,41 @@ extern "C" __declspec(dllexport) DWORD WINAPI STRemoveScopedV2(const st::DualTun
 extern "C" __declspec(dllexport) DWORD WINAPI STVerifyScopedAbsentV2(const st::DualTunnelKeys* k){
  return k?st::VerifyDualPolicyAbsent(*k):ERROR_INVALID_PARAMETER;
 }
+
+// V3 has a separate ABI. Derive stable transport IDs from the random,
+// protected installation sublayer. All 25 IDs are checked for collisions.
+static st::GlobalLayeredKeys Layered(const st::DualTunnelKeys& base){
+ st::GlobalLayeredKeys keys{};
+ keys.ale=base;
+ unsigned index=0;
+ for(auto& row:keys.transport)for(auto& id:row){
+  id=base.base.base.sublayer;
+  id.Data1 ^= 0x53540000u + (++index);
+ }
+ return keys;
+}
+static DWORD Global(bool verify,const st::DualTunnelKeys* k,const wchar_t* worker,
+ const wchar_t* ip,UINT32 port,UINT32 transports,const st::InterfaceIdentity* physical,
+ const st::InterfaceIdentity* tunnel){
+ if(!k||!worker||!*worker||transports>3||(!ip&&(port||transports||physical||tunnel)))return ERROR_INVALID_PARAMETER;
+ st::Endpoint ep{};
+ if(ip){
+  DWORD e=BuildEndpoint(worker,ip,port,(transports&1)?IPPROTO_TCP:IPPROTO_UDP,ep);
+  if(e)return e;
+ }
+ auto keys=Layered(*k);
+ return verify?st::VerifyGlobalLayeredCandidate(keys,ip?&ep:nullptr,transports,physical,tunnel):
+               st::ApplyGlobalLayeredCandidate(keys,ip?&ep:nullptr,transports,physical,tunnel);
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STApplyGlobalV3(const st::DualTunnelKeys* k,const wchar_t* worker,const wchar_t* ip,UINT32 port,UINT32 transports,const st::InterfaceIdentity* physical,const st::InterfaceIdentity* tunnel){
+ return Global(false,k,worker,ip,port,transports,physical,tunnel);
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STVerifyGlobalV3(const st::DualTunnelKeys* k,const wchar_t* worker,const wchar_t* ip,UINT32 port,UINT32 transports,const st::InterfaceIdentity* physical,const st::InterfaceIdentity* tunnel){
+ return Global(true,k,worker,ip,port,transports,physical,tunnel);
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STRemoveGlobalV3(const st::DualTunnelKeys* k){
+ return k?st::RemoveGlobalLayeredCandidate(Layered(*k)):ERROR_INVALID_PARAMETER;
+}
+extern "C" __declspec(dllexport) DWORD WINAPI STVerifyGlobalAbsentV3(const st::DualTunnelKeys* k){
+ return k?st::VerifyGlobalLayeredAbsent(Layered(*k)):ERROR_INVALID_PARAMETER;
+}

@@ -10,7 +10,7 @@ public partial class MainWindow : Window
     private bool busy;
     private bool profilesBusy;
     private bool canConnect;
-    private bool routePreview;
+    private bool routePreview,globalGuard;
     private string? pendingInfo;
     private bool labConsent;
     private bool labAvailable;
@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         if(profilesBusy)return;
         if(routePreview){
             string extra=p.Protocol=="WireGuard"?"Requires the official WireGuard 1.1.1 x64 client installed separately.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
-            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. The service checks adapter routes only. Traffic from other apps can escape if the tunnel drops. No system-wide kill switch. {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. The service checks adapter routes only. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
             if(busy||serviceBusy||!routePreview)return;
         }
         pendingInfo=null;
@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private async void DisconnectClick(object sender,RoutedEventArgs e){
         if(!CanOperate||busy||serviceBusy||profilesBusy)return;
         pendingInfo=null;
+        if(globalGuard&&MessageBox.Show(this,"Release system filters and allow direct internet access?","Disconnect",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         await SendAsync("disconnect",null);
     }
     // Do not let a timer status request occupy the command slot between
@@ -73,7 +74,7 @@ public partial class MainWindow : Window
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var reply=await ControlClient.RequestAsync(operation,profileId,timeout.Token);
-            canConnect=reply.CanConnect;routePreview=reply.RoutePreview;
+            canConnect=reply.CanConnect;routePreview=reply.RoutePreview;globalGuard=reply.GlobalGuard;
             labAvailable=reply.LabMode;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
@@ -88,7 +89,7 @@ public partial class MainWindow : Window
                     "Guarded"=>"Tunnel stopped",
                     _=>reply.State
                 };
-                ProtectionState.Text="Service-only guard. No system kill switch or internet verification.";
+                ProtectionState.Text=globalGuard?(reply.State=="Guarded"?"System filters held. Disconnect restores direct access.":reply.State=="Connected"?"System filters enabled. Internet and leak checks unverified.":reply.State=="Disconnected"?"System filters off. Select a numeric proxy profile.":"System filter status unknown."):"Service-only guard. No system kill switch or internet verification.";
                 CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"Use an IP endpoint. WireGuard needs the official 1.1.1 x64 client.";
                 return;
             }

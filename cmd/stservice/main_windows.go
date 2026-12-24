@@ -20,6 +20,7 @@ import(
 const name="SecureTunnelWindows"
 type service struct{
  nativePreview bool
+ globalGuard bool
  userSID string
  labRoot string
  root string
@@ -104,14 +105,14 @@ func(s service)Execute(_ []string,requests <-chan svc.ChangeRequest,status chan<
  }}
 }
 func main(){
- if len(os.Args)==3&&os.Args[2]=="--route-preview"{
-  s:=service{userSID:os.Args[1],nativePreview:true}
+ if len(os.Args)==3&&(os.Args[2]=="--route-preview"||os.Args[2]=="--global-guard"){
+  s:=service{userSID:os.Args[1],nativePreview:true,globalGuard:os.Args[2]=="--global-guard"}
   if _,e:=control.Descriptor(s.userSID);e!=nil{os.Exit(2)}
   if e:=svc.Run(name,s);e!=nil{os.Exit(1)}
   return
  }
- if len(os.Args)==2&&(os.Args[1]=="--install-development-status"||os.Args[1]=="--install-route-preview"){
-  if e:=installPreviewService(os.Args[1]=="--install-route-preview");e!=nil{os.Exit(2)}
+ if len(os.Args)==2&&(os.Args[1]=="--install-development-status"||os.Args[1]=="--install-route-preview"||os.Args[1]=="--install-global-guard"){
+  if e:=installPreviewService(os.Args[1]!="--install-development-status",os.Args[1]=="--install-global-guard");e!=nil{os.Exit(2)}
   return
  }
  if len(os.Args)==2&&os.Args[1]=="--uninstall-development-status"{

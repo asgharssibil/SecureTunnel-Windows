@@ -34,7 +34,7 @@ func previewIdentity(s *mgr.Service,exe string)bool{
  c,e:=s.Config();if e!=nil||c.DisplayName!=previewDisplay||c.ServiceType!=windows.SERVICE_WIN32_OWN_PROCESS||!strings.EqualFold(c.ServiceStartName,"LocalSystem"){return false}
  a,e:=windows.DecomposeCommandLine(c.BinaryPathName)
  if e!=nil||len(a)<2||!strings.EqualFold(a[0],exe){return false}
- if !(len(a)==2&&c.StartType==mgr.StartManual||len(a)==3&&c.StartType==mgr.StartAutomatic&&a[2]=="--route-preview"){return false}
+ if !(len(a)==2&&c.StartType==mgr.StartManual||len(a)==3&&c.StartType==mgr.StartAutomatic&&(a[2]=="--route-preview"||a[2]=="--global-guard")){return false}
  _,e=control.Descriptor(a[1]);return e==nil
 }
 func waitPreviewState(ctx context.Context,s *mgr.Service,target svc.State)error{
@@ -66,7 +66,7 @@ func waitPreviewAbsent(ctx context.Context,m *mgr.Mgr)error{
   select{case <-ctx.Done():return errPreviewService;case <-time.After(150*time.Millisecond):}
  }
 }
-func installPreviewService(native bool)error{
+func installPreviewService(native,global bool)error{
  exe,e:=previewExecutable();if e!=nil{return e}
  u,e:=windows.GetCurrentProcessToken().GetTokenUser();if e!=nil{return errPreviewService}
  sid:=u.User.Sid.String();if _,e=control.Descriptor(sid);e!=nil{return errPreviewService}
@@ -76,7 +76,7 @@ func installPreviewService(native bool)error{
  cfg:=mgr.Config{DisplayName:previewDisplay,ServiceType:windows.SERVICE_WIN32_OWN_PROCESS,StartType:mgr.StartManual,ErrorControl:mgr.ErrorNormal}
  if native{
   if e=preparePreview(exe);e!=nil{return e}
-  args=append(args,"--route-preview")
+  if global{args=append(args,"--global-guard")}else{args=append(args,"--route-preview")}
   cfg.StartType=mgr.StartAutomatic
   cfg.Dependencies=[]string{"BFE","Nsi","TcpIp"}
  }

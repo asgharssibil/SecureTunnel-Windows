@@ -15,6 +15,7 @@ import (
 
     "golang.org/x/sys/windows/svc"
     "securetunnel/windows/internal/control"
+    "securetunnel/windows/internal/network"
     "securetunnel/windows/internal/engine"
     "securetunnel/windows/internal/guard"
     "securetunnel/windows/internal/lifecycle"
@@ -83,7 +84,11 @@ func retirePreview(exe string) error {
         if err != nil { return err }
         path := filepath.Join(journal, "wfp-policy-v2.dpapi")
         _, dll := previewFiles(exe)
-        err = guard.RemoveJournaledDualScoped(context.Background(),dll,previewWFP,exe,path)
+        // V3 removal covers the V2 subset too. Never discard the journal until readback.
+        g,e:=guard.OpenGlobal(dll,previewWFP,exe,path,exe,
+            func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,errNative},previewTunnelIdentity)
+        err=e
+        if err==nil {err=g.Release(context.Background())}
         if err == nil { err = os.Remove(path) }
         lease.Close()
         if err != nil { return err }
@@ -101,10 +106,12 @@ type previewFactory struct {
     binaries session.Binaries
     work string
     manager *lifecycle.Manager
+    global bool
 }
 
 func (f *previewFactory) stage(ctx context.Context, p session.Plan) error {
     if ctx.Err()!=nil { return errNative }
+    if f.global && p.Target().Engine!="sing-box" { return errNative }
     if previewProbe(p)==nil { return errNative }
     if p.Target().Engine=="WireGuard" && engine.VerifyBinary(f.binaries.WireGuard,previewWG)!=nil { return errNative }
     f.mu.Lock()
@@ -154,7 +161,20 @@ func previewTunnelIdentity(ctx context.Context,p lifecycle.Profile) (guard.Ident
     return guard.Interface(uint32(n.Index))
 }
 
-type previewBackend struct{ *lifecycle.Manager }
+func(f *previewFactory) endpoint(ctx context.Context,p lifecycle.Profile)(*guard.DualEndpoint,error){
+ f.mu.Lock();defer f.mu.Unlock()
+ plan:=f.selected
+ if ctx.Err()!=nil||p.Engine!="sing-box"||plan.Target()!=p{return nil,errNative}
+ addr:=plan.Endpoint()
+ index,e:=network.BestInterface(addr.Addr());if e!=nil{return nil,e}
+ dev,e:=guard.Interface(index);if e!=nil{return nil,e}
+ tcp,udp:=plan.Transport()
+ var mask uint32
+ if tcp{mask|=guard.TransportTCP};if udp{mask|=guard.TransportUDP}
+ return &guard.DualEndpoint{Address:addr,Physical:dev,Transports:mask},nil
+}
+type previewBackend struct{ *lifecycle.Manager;global bool }
+func(b previewBackend) GlobalGuard()bool{return b.global}
 func (previewBackend) RoutePreview() bool { return true }
 
 func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool,uint32) {
@@ -171,18 +191,27 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
     ctx,cancel:=context.WithCancel(context.Background())
     defer cancel()
     b,dll:=previewFiles(exe)
-    // The SCM process never dials the remote peer. It needs no physical
-    // endpoint exception. Engine processes have separate identities.
-    g,err:=guard.RecoverDualScoped(ctx,dll,previewWFP,exe,filepath.Join(journal,"wfp-policy-v2.dpapi"),
-        func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},previewTunnelIdentity)
+    f:=&previewFactory{binaries:b,work:work,global:s.globalGuard}
+    path:=filepath.Join(journal,"wfp-policy-v2.dpapi")
+    var g *guard.DualScoped
+    resume:=false
+    if s.globalGuard {
+        g,err=guard.OpenGlobal(dll,previewWFP,exe,path,b.SingBox,f.endpoint,previewTunnelIdentity)
+        if err==nil && g.VerifyAbsent(ctx)!=nil {
+            resume=true
+            err=g.Hold(ctx,lifecycle.Profile{})
+        }
+    } else {
+        g,err=guard.RecoverDualScoped(ctx,dll,previewWFP,exe,path,
+           func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},previewTunnelIdentity)
+    }
     if err!=nil { return true,43 }
     bounded,done:=context.WithTimeout(ctx,18*time.Second)
     err=session.RecoverNativeSessions(bounded,work,b)
     done()
-    if err!=nil || g.Release(ctx)!=nil { return true,44 }
-    f:=&previewFactory{binaries:b,work:work}
+    if err!=nil || (!s.globalGuard && g.Release(ctx)!=nil) { return true,44 }
     f.manager,err=lifecycle.NewWithMode(ctx,g,f,20*time.Second,lifecycle.Smart)
-    if err!=nil { return true,45 }
+    if err!=nil || (resume && f.manager.RestoreHold()!=nil) { return true,45 }
     // IP literals only. Never resolve a supplied hostname on the host.
     bootstrap,err:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),nil)
     if err!=nil { return true,46 }
@@ -198,7 +227,7 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
         if len(r.Original)>65536 || strings.Contains(strings.ReplaceAll(r.Original,"\r\n","\n"),"\r") { return errNative }
         return stage(ctx,r)
     }) }()
-    go func(){ results<-control.RunSessionHost(ctx,commands,s.userSID,previewBackend{f.manager},f.lookup,2*time.Second,2*time.Minute) }()
+    go func(){ results<-control.RunSessionHost(ctx,commands,s.userSID,previewBackend{f.manager,s.globalGuard},f.lookup,2*time.Second,2*time.Minute) }()
     ready:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
     status<-ready
     left:=2
@@ -224,6 +253,6 @@ run:
         case <-tick.C:
         }
     }
-    if code==0 && g.Release(context.Background())!=nil { code=52 }
+    if !s.globalGuard && code==0 && g.Release(context.Background())!=nil { code=52 }
     return code!=0,code
 }
