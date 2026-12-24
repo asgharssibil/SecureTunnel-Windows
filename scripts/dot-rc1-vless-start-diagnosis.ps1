@@ -79,4 +79,12 @@ Probe 'legacy-run-diagnostic' 'run' $false $visible ''
 Probe 'raw-run-diagnostic' 'run' $true $visible ''
 $path=Join-Path $env:RUNNER_TEMP 'dot-synthetic-only.json'
 try{[IO.File]::WriteAllText($path,$visible,(New-Object System.Text.UTF8Encoding($false)));Probe 'file-run-diagnostic' 'run' $false '' $path}finally{Remove-Item $path -Force -ErrorAction SilentlyContinue}
+# Windows PowerShell inherited a UTF-8 BOM. Confirm in-memory remediation instead of storing a real config.
+$originalInputEncoding=[Console]::InputEncoding
+try {
+    [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
+    Write-Output ("No-BOM input requested; effective Console preamble bytes {0}" -f [Console]::InputEncoding.GetPreamble().Length)
+    Probe 'no-bom-console-check' 'check' $false $cfg ''
+    Probe 'no-bom-console-run' 'run' $false $cfg ''
+} finally {[Console]::InputEncoding=$originalInputEncoding}
 Write-Output 'Synthetic diagnostic finished; no external VPN connection attempted.'
