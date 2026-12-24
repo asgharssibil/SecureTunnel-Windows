@@ -197,6 +197,31 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
     $peer=Start-Process $engine -ArgumentList @('run','-c',('"'+$cfg+'"')) -RedirectStandardError $logPeer -PassThru
     Start-Sleep 4
     if($peer.HasExited -or $echoJob.State -ne 'Running'){throw 'Local test peer unavailable'}
+    # Supply a second unmodified HTTPS client with its public root bundle.
+    # Do not change machine trust, proxy configuration or certificate checks.
+    $gitRoot=Join-Path $env:ProgramFiles 'Git\mingw64'
+    $gitCurl=Join-Path $gitRoot 'bin\curl.exe'
+    $ca=Join-Path $gitRoot 'etc\ssl\certs\ca-bundle.crt'
+    if(!(Test-Path $ca)){$ca=Join-Path $gitRoot 'ssl\certs\ca-bundle.crt'}
+    if(!(Test-Path $ca)){$ca=(Get-ChildItem $gitRoot -Filter 'ca-bundle.crt' -Recurse|Select-Object -First 1).FullName}
+    $bundle=Join-Path $work 'curl-client'
+    New-Item -ItemType Directory -Path $bundle|Out-Null
+    Copy-Item $gitCurl $bundle
+    Copy-Item "$gitRoot\bin\*.dll" $bundle
+    Copy-Item $ca (Join-Path $bundle 'roots.pem')
+    $trace=@(& $gitCurl --noproxy '*' --cacert $ca -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace)
+    if($LASTEXITCODE -ne 0 -or !($trace -match '^ip=')){throw 'Independent peer HTTPS baseline failed'}
+    Write-Output 'PASS peer HTTPS baseline'
+    $clientZip=Join-Path $work 'checked-client.zip'
+    Compress-Archive -Path "$bundle\*" -DestinationPath $clientZip -CompressionLevel Fastest
+    Copy-Item $clientZip -Destination C:\Windows\Temp\checked-client.zip -ToSession $session
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $ProgressPreference='SilentlyContinue'
+        Expand-Archive C:\Windows\Temp\checked-client.zip C:\Windows\Temp\checked-client
+        & C:\Windows\Temp\checked-client\curl.exe --version|Select-Object -First 1
+        if($LASTEXITCODE -ne 0){throw 'Independent HTTPS client failed'}
+    }
     Invoke-Command -Session $session -ArgumentList $key,$challenge -ScriptBlock {
         param($key,$challenge)
         $global:fixtureKey=$key
@@ -223,9 +248,18 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
             $ok4=Echo-Through '198.18.11.7'
             $ok6=Echo-Through '2001:db8:7::1'
             Write-Output "Guest challenge via encrypted peer IPv4=$ok4 IPv6=$ok6"
-            $remote=@(& curl.exe --noproxy '*' -fs --max-time 12 https://1.1.1.1/cdn-cgi/trace)
-            $online=($LASTEXITCODE -eq 0 -and [bool]($remote -match '^ip='))
+            $native=@(& curl.exe --noproxy '*' -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>&1)
+            Write-Output "Guest system curl exit $LASTEXITCODE"
+            $native|Where-Object{"$_" -match '^curl: ' }|ForEach-Object{Write-Output ("System client: "+$_)}
+            $client='C:\Windows\Temp\checked-client\curl.exe'
+            $caBundle='C:\Windows\Temp\checked-client\roots.pem'
+            $remote=@(& $client --noproxy '*' --cacert $caBundle -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>&1)
+            $exit=$LASTEXITCODE
+            Write-Output "Guest alternate client exit $exit"
+            $remote|Where-Object{"$_" -match '^curl: ' }|ForEach-Object{Write-Output ("Second client: "+$_)}
+            $online=($exit -eq 0 -and [bool]($remote -match '^ip='))
             Write-Output "Guest HTTPS via encrypted peer (address redacted) success=$online"
+            $ErrorActionPreference='Stop'
             $worker=Get-Process sing-box -ErrorAction Stop
             if ($worker.Path -ne "$env:ProgramFiles\SecureTunnel Development\sing-box.exe"){throw 'Wrong worker'}
             $worker.Kill()
@@ -234,7 +268,7 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
         }elseif($state.state -ne 'Guarded'){throw 'Did not reach protected state'}
         1..4|ForEach-Object{if(Direct){throw 'Direct leak after failure'}}
         if((Echo-Through '198.18.11.7') -or (Echo-Through '2001:db8:7::1')){throw 'Challenge reachable after engine failure'}
-        $null=& curl.exe --noproxy '*' -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
+        $null=& $client --noproxy '*' --cacert $caBundle -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
         if($LASTEXITCODE -eq 0){throw 'Internet reachable after engine failure'}
         Write-Output 'PASS no guest echo payload or public HTTPS after engine loss'
         if($ok4 -and $ok6 -and $online){Write-Output 'Positive controls passed'}
@@ -301,9 +335,10 @@ function global:Wait-State([string]$State){
         if($p.ExitCode -or !(Direct)){throw 'Uninstall recovery failed'}
         Write-Output 'PASS global mode uninstall'
             }
-    if($before -notcontains 'Positive controls passed'){throw 'Missing IPv4, IPv6 or HTTPS evidence'}
+
     if(@(Receive-Job $echoJob|Where-Object {$_ -eq 'echo sent'}).Count -lt 2){throw 'Independent peer evidence missing'}
     Write-Output 'PASS independent peer confirmed both payloads'
+    if($before -notcontains 'Positive controls passed'){throw 'Missing IPv4, IPv6 or HTTPS evidence'}
     if($before -notcontains 'Connected'){throw 'No connected-state evidence'}
 } finally {
     if($peer -and !$peer.HasExited){$peer.Kill()}
