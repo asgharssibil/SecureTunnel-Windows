@@ -48,7 +48,13 @@ function Start-PrivateProxy {
     $info.Arguments='run -c stdin'
     $info.UseShellExecute=$false; $info.CreateNoWindow=$true
     $info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
-    $script:proxy=[Diagnostics.Process]::Start($info)
+    # Native Windows PowerShell 5.1 otherwise prefixes a UTF-8 BOM, which sing-box rejects.
+    $originalInputEncoding=[Console]::InputEncoding
+    try {
+        [Console]::InputEncoding=New-Object System.Text.UTF8Encoding($false)
+        $script:proxy=[Diagnostics.Process]::Start($info)
+    }finally{[Console]::InputEncoding=$originalInputEncoding}
+    if($script:proxy.StandardInput.Encoding.GetPreamble().Length -ne 0){throw 'Refusing to send profile with a BOM'}
     $script:discardOut=$script:proxy.StandardOutput.ReadToEndAsync()
     $script:discardErr=$script:proxy.StandardError.ReadToEndAsync()
     try{$script:proxy.StandardInput.Write($cfg);$script:proxy.StandardInput.Close()}catch{throw 'Bundled VLESS proxy rejected configuration (redacted)'}
