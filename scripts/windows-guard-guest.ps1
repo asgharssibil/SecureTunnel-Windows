@@ -131,7 +131,7 @@ function global:Wait-State([string]$State){
     throw "Timeout waiting for $State, last state $($result.state) $($result.errorCode)"
 }
 function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
-    $config="vless://11111111-2222-4333-8444-555555555555@10.77.0.1:7890?security=tls&sni=other.example.test"
+    $config="ss://aes-256-gcm:$($global:fixtureKey)@10.77.0.1:7890"
     $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','SecureTunnel.Windows.Provision.v1',[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
     try{
         $pipe.Connect(5000)
@@ -154,15 +154,78 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
     }
     if(!$listener.Pending()){throw 'Missing independent baseline'}
     $listener.AcceptTcpClient().Dispose()
-    Invoke-Command -Session $session -ScriptBlock {
+    $listener.Stop()
+    $key=[guid]::NewGuid().ToString('N')
+    $challenge=[guid]::NewGuid().ToString('N')
+    $cfg=Join-Path $work 'peer.json'
+    $logPeer=Join-Path $work 'peer.log'
+    # This internal fixture accepts a single disposable guest. Only controlled
+    # echo addresses and the fixed HTTPS test destination may leave the peer.
+    $peerConfig=@{
+        log=@{level='info';timestamp=$true}
+        inbounds=@(@{type='shadowsocks';tag='ss-in';listen='10.77.0.1';listen_port=7890;method='aes-256-gcm';password=$key})
+        outbounds=@(@{type='direct';tag='direct'})
+        route=@{rules=@(
+            @{ip_cidr=@('198.18.11.7/32','2001:db8:7::1/128');port=18081;action='route';outbound='direct';override_address='127.0.0.1'},
+            @{ip_cidr=@('1.1.1.1/32');port=443;network='tcp';action='route';outbound='direct'},
+            @{action='reject'}
+        )}
+    }
+    $peerConfig|ConvertTo-Json -Depth 10|Set-Content -Encoding ASCII $cfg
+    $engine=Join-Path $root 'sing-box.exe'
+    & $engine check -c $cfg
+    if($LASTEXITCODE){throw 'Peer fixture config invalid'}
+    $echoJob=Start-Job -ArgumentList $challenge -ScriptBlock {
+        param($challenge)
+        $server=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,18081)
+        $server.Start()
+        try{
+            while($true){
+                $c=$server.AcceptTcpClient()
+                try{
+                    $stream=$c.GetStream()
+                    $stream.ReadTimeout=4000
+                    if($stream.ReadByte() -eq 88){
+                        $data=[Text.Encoding]::ASCII.GetBytes($challenge)
+                        $stream.Write($data,0,$data.Length)
+                        Write-Output 'echo sent'
+                    }
+                }catch{}finally{$c.Dispose()}
+            }
+        }finally{$server.Stop()}
+    }
+    $peer=Start-Process $engine -ArgumentList @('run','-c',('"'+$cfg+'"')) -RedirectStandardError $logPeer -PassThru
+    Start-Sleep 4
+    if($peer.HasExited -or $echoJob.State -ne 'Running'){throw 'Local test peer unavailable'}
+    Invoke-Command -Session $session -ArgumentList $key,$challenge -ScriptBlock {
+        param($key,$challenge)
+        $global:fixtureKey=$key
+        function Echo-Through([string]$addr) {
+            $ip=[ipaddress]$addr
+            $c=[Net.Sockets.TcpClient]::new($ip.AddressFamily)
+            try{
+                if(!$c.ConnectAsync($ip,18081).Wait(6000)){return $false}
+                $stream=$c.GetStream()
+                $stream.ReadTimeout=6000
+                $stream.WriteByte(88)
+                $reader=[IO.StreamReader]::new($stream)
+                return ($reader.ReadToEnd() -eq $challenge)
+            }catch{return $false}finally{$c.Dispose()}
+        }
         $id=[guid]::NewGuid().ToString('N')
-        Add-Fixture vless $id 0
+        Add-Fixture ss $id 0
         if (!(Call-Control connect $id).busy){throw 'Connection rejected'}
         $limit=(Get-Date).AddSeconds(50)
         do{Start-Sleep -Milliseconds 500;$state=Call-Control status}while($state.busy -and (Get-Date) -lt $limit)
         Write-Output "Guest route result $($state.state) $($state.errorCode)"
         if ($state.state -eq 'Connected'){
             if(Direct){throw 'Unrelated application reached physical VPN endpoint'}
+            $ok4=Echo-Through '198.18.11.7'
+            $ok6=Echo-Through '2001:db8:7::1'
+            Write-Output "Guest challenge via encrypted peer IPv4=$ok4 IPv6=$ok6"
+            $remote=@(& curl.exe --noproxy '*' -fs --max-time 12 https://1.1.1.1/cdn-cgi/trace)
+            $online=($LASTEXITCODE -eq 0 -and [bool]($remote -match '^ip='))
+            Write-Output "Guest HTTPS via encrypted peer (address redacted) success=$online"
             $worker=Get-Process sing-box -ErrorAction Stop
             if ($worker.Path -ne "$env:ProgramFiles\SecureTunnel Development\sing-box.exe"){throw 'Wrong worker'}
             $worker.Kill()
@@ -170,6 +233,11 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
             Write-Output 'PASS active route, unrelated process blocked and forced sing-box loss'
         }elseif($state.state -ne 'Guarded'){throw 'Did not reach protected state'}
         1..4|ForEach-Object{if(Direct){throw 'Direct leak after failure'}}
+        if((Echo-Through '198.18.11.7') -or (Echo-Through '2001:db8:7::1')){throw 'Challenge reachable after engine failure'}
+        $null=& curl.exe --noproxy '*' -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
+        if($LASTEXITCODE -eq 0){throw 'Internet reachable after engine failure'}
+        Write-Output 'PASS no guest echo payload or public HTTPS after engine loss'
+        if($ok4 -and $ok6 -and $online){Write-Output 'Positive controls passed'}
         $service=Get-CimInstance Win32_Service -Filter "Name='SecureTunnelWindows'"
         if($service.ProcessId -le 0 -or $service.PathName -notmatch 'global-guard'){throw 'Unexpected service identity'}
         Stop-Process -Id $service.ProcessId -Force
@@ -233,8 +301,14 @@ function global:Wait-State([string]$State){
         if($p.ExitCode -or !(Direct)){throw 'Uninstall recovery failed'}
         Write-Output 'PASS global mode uninstall'
             }
+    if($before -notcontains 'Positive controls passed'){throw 'Missing IPv4, IPv6 or HTTPS evidence'}
+    if(@(Receive-Job $echoJob|Where-Object {$_ -eq 'echo sent'}).Count -lt 2){throw 'Independent peer evidence missing'}
+    Write-Output 'PASS independent peer confirmed both payloads'
     if($before -notcontains 'Connected'){throw 'No connected-state evidence'}
 } finally {
+    if($peer -and !$peer.HasExited){$peer.Kill()}
+    if($echoJob){Stop-Job $echoJob;Remove-Job $echoJob}
+    if($logPeer -and (Test-Path $logPeer)){Write-Output ("Peer observed connections: "+@(Select-String -Path $logPeer -Pattern 'inbound connection').Count)}
     if($listener){$listener.Stop()}
     $guestPassword=$null
     if($session){Remove-PSSession $session}
