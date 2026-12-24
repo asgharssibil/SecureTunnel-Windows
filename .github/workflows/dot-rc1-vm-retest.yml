@@ -1,0 +1,81 @@
+name: RC1 independent VM and Claude retest (Dot)
+on:
+  push:
+    branches:
+      - 'dot/rc1-vm-retest-20261224'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build two bootable disposable guest fixtures from verified Ubuntu image
+        run: bash scripts/dot-vm-fixture.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dot-ephemeral-vm-fixtures
+          path: |
+            dot-fixture/guest.vhdx
+            dot-fixture/agent.iso
+            dot-fixture/peer.iso
+            dot-fixture/client.key
+            dot-fixture/peer.pub
+          retention-days: 1
+          if-no-files-found: error
+  windows-lab:
+    needs: guest-fixtures
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dot-ephemeral-vm-fixtures
+          path: dot-fixture
+      - name: Fetch exact successful RC1 installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51611299096
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Create Agent VM and controlled WireGuard peer; verify fail-closed behavior
+        shell: pwsh
+        run: ./scripts/dot-vm-vpn-leak-lab.ps1
+
+  windows-claude-lab:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact RC1 installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51611299096
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Original automatic Windows installation and actual Claude Desktop offline VM checks
+        shell: powershell
+        run: |
+          # Run in the same Windows PowerShell edition used by the shipped VM script.
+          # Avoid inheriting PowerShell 7 module paths into a Windows PowerShell child.
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+          Write-Host 'PASS native Windows PowerShell child security module preflight'
+          ./scripts/dot-claude-windows-lab.ps1
