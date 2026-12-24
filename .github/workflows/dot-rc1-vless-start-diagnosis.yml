@@ -1,0 +1,39 @@
+name: RC1 synthetic VLESS startup diagnosis (Dot)
+on:
+  push:
+    branches:
+      - 'dot/rc1-vless-start-diagnosis-20261224'
+    paths:
+      - '.github/workflows/dot-rc1-vless-start-diagnosis.yml'
+      - 'scripts/dot-rc1-vless-start-diagnosis.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51611299096
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Exact RC1 native setup and shipped isolated switch
+        shell: powershell
+        run: ./scripts/dot-rc1-vless-start-diagnosis.ps1 -Mode Setup
+      - name: Synthetic startup in original Windows PowerShell
+        shell: powershell
+        run: ./scripts/dot-rc1-vless-start-diagnosis.ps1 -Mode Probe
+      - name: Synthetic startup in PowerShell 7
+        shell: pwsh
+        run: ./scripts/dot-rc1-vless-start-diagnosis.ps1 -Mode Probe
+      - name: Dispose test resources
+        if: always()
+        shell: powershell
+        run: ./scripts/dot-rc1-vless-start-diagnosis.ps1 -Mode Cleanup
