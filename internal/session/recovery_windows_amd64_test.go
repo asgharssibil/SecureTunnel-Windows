@@ -6,6 +6,7 @@ import(
  "crypto/ecdh"
  "crypto/rand"
  "encoding/base64"
+ "errors"
  "fmt"
  "net"
  "os"
@@ -51,7 +52,14 @@ func TestNativeOrphanRecovery(t *testing.T){
   // Create and start the real native service with benchmark /32 only,
   // then close its SCM handle to simulate a lost controller. No default
   // routes, DNS, external VPN or global firewall are involved.
-  s,e=m.CreateService(v.name,v.binary,cfg,args...);if e!=nil{t.Fatal(e)}
+  // SCM deletion is asynchronous. Retry only our own fixture's pending
+  // deletion. A conflicting new registration must fail immediately.
+  for {
+   s,e=m.CreateService(v.name,v.binary,cfg,args...)
+   if !errors.Is(e,windows.ERROR_SERVICE_MARKED_FOR_DELETE){break}
+   select{case <-ctx.Done():t.Fatal("fixture deletion timed out");case <-time.After(150*time.Millisecond):}
+  }
+  if e!=nil{t.Fatal(e)}
   // Emergency cleanup owns only this exact registration created above.
   defer func(){q,e:=m.OpenService(v.name);if e==nil{_,_=q.Control(svc.Stop);_=q.Delete();_=q.Close()}}()
   if e=s.Start();e!=nil{_ = s.Close();t.Fatal(e)}
