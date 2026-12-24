@@ -28,6 +28,47 @@ function Open-Guest {
     throw 'PowerShell Direct guest session unavailable'
 }
 try {
+# Build the independent client before spending time on a guest installation.
+$client=Join-Path $work 'trace.exe'
+$roots=Join-Path $work 'roots.pem'
+$source=Join-Path $work 'trace.go'
+@'
+package main
+import (
+ "crypto/tls"
+ "crypto/x509"
+ "fmt"
+ "io"
+ "net/http"
+ "os"
+ "strings"
+ "time"
+)
+func main(){
+ data,err:=os.ReadFile(os.Args[1]);if err!=nil{os.Exit(3)}
+ pool:=x509.NewCertPool()
+ if !pool.AppendCertsFromPEM(data){os.Exit(4)}
+ client:=http.Client{Timeout:12*time.Second,Transport:&http.Transport{TLSClientConfig:&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12}},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ r,err:=client.Get("https://1.1.1.1/cdn-cgi/trace")
+ if err!=nil{fmt.Println("Request failed",err);os.Exit(5)}
+ defer r.Body.Close()
+ b,err:=io.ReadAll(io.LimitReader(r.Body,16384))
+ if err!=nil||r.StatusCode!=200||!strings.Contains(string(b),"\nip="){fmt.Println("No trace",r.StatusCode);os.Exit(6)}
+ fmt.Println("TLS_TRACE_OK")
+}
+'@|Set-Content -Encoding ASCII $source
+& go build -o $client $source
+if($LASTEXITCODE){throw 'HTTPS check build error'}
+$null=@(& curl.exe --noproxy '*' -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace)
+Get-ChildItem Cert:\LocalMachine\Root|ForEach-Object{
+    '-----BEGIN CERTIFICATE-----'
+    [Convert]::ToBase64String($_.RawData,[Base64FormattingOptions]::InsertLineBreaks)
+    '-----END CERTIFICATE-----'
+}|Set-Content -Encoding ASCII $roots
+& $client $roots
+if($LASTEXITCODE){throw 'Peer public HTTPS baseline unavailable'}
+Write-Output 'PASS peer HTTPS baseline'
+
     if ((Get-Service vmms -ErrorAction SilentlyContinue).Status -ne 'Running'){throw 'Hyper-V unavailable'}
     if (!(Get-Command New-PSSession).Parameters.ContainsKey('VMName')){throw 'PowerShell Direct unavailable'}
     if ((Test-Path $root) -or (Get-Service SecureTunnelWindows -ErrorAction SilentlyContinue)){throw 'Existing installation'}
@@ -197,31 +238,8 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
     $peer=Start-Process $engine -ArgumentList @('run','-c',('"'+$cfg+'"')) -RedirectStandardError $logPeer -PassThru
     Start-Sleep 4
     if($peer.HasExited -or $echoJob.State -ne 'Running'){throw 'Local test peer unavailable'}
-    # Supply a second unmodified HTTPS client with its public root bundle.
-    # Do not change machine trust, proxy configuration or certificate checks.
-    $gitRoot=Join-Path $env:ProgramFiles 'Git\mingw64'
-    $gitCurl=Join-Path $gitRoot 'bin\curl.exe'
-    $ca=Join-Path $gitRoot 'etc\ssl\certs\ca-bundle.crt'
-    if(!(Test-Path $ca)){$ca=Join-Path $gitRoot 'ssl\certs\ca-bundle.crt'}
-    if(!(Test-Path $ca)){$ca=(Get-ChildItem $gitRoot -Filter 'ca-bundle.crt' -Recurse|Select-Object -First 1).FullName}
-    $bundle=Join-Path $work 'curl-client'
-    New-Item -ItemType Directory -Path $bundle|Out-Null
-    Copy-Item $gitCurl $bundle
-    Copy-Item "$gitRoot\bin\*.dll" $bundle
-    Copy-Item $ca (Join-Path $bundle 'roots.pem')
-    $trace=@(& $gitCurl --noproxy '*' --cacert $ca -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace)
-    if($LASTEXITCODE -ne 0 -or !($trace -match '^ip=')){throw 'Independent peer HTTPS baseline failed'}
-    Write-Output 'PASS peer HTTPS baseline'
-    $clientZip=Join-Path $work 'checked-client.zip'
-    Compress-Archive -Path "$bundle\*" -DestinationPath $clientZip -CompressionLevel Fastest
-    Copy-Item $clientZip -Destination C:\Windows\Temp\checked-client.zip -ToSession $session
-    Invoke-Command -Session $session -ScriptBlock {
-        $ErrorActionPreference='Stop'
-        $ProgressPreference='SilentlyContinue'
-        Expand-Archive C:\Windows\Temp\checked-client.zip C:\Windows\Temp\checked-client
-        & C:\Windows\Temp\checked-client\curl.exe --version|Select-Object -First 1
-        if($LASTEXITCODE -ne 0){throw 'Independent HTTPS client failed'}
-    }
+    Copy-Item $client -Destination C:\Windows\Temp\trace.exe -ToSession $session
+    Copy-Item $roots -Destination C:\Windows\Temp\roots.pem -ToSession $session
     Invoke-Command -Session $session -ArgumentList $key,$challenge -ScriptBlock {
         param($key,$challenge)
         $global:fixtureKey=$key
@@ -251,13 +269,13 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
             $native=@(& curl.exe --noproxy '*' -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>&1)
             Write-Output "Guest system curl exit $LASTEXITCODE"
             $native|Where-Object{"$_" -match '^curl: ' }|ForEach-Object{Write-Output ("System client: "+$_)}
-            $client='C:\Windows\Temp\checked-client\curl.exe'
-            $caBundle='C:\Windows\Temp\checked-client\roots.pem'
-            $remote=@(& $client --noproxy '*' --cacert $caBundle -fsS --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>&1)
+            $client='C:\Windows\Temp\trace.exe'
+            $caBundle='C:\Windows\Temp\roots.pem'
+            $remote=@(& $client $caBundle)
             $exit=$LASTEXITCODE
             Write-Output "Guest alternate client exit $exit"
-            $remote|Where-Object{"$_" -match '^curl: ' }|ForEach-Object{Write-Output ("Second client: "+$_)}
-            $online=($exit -eq 0 -and [bool]($remote -match '^ip='))
+            $remote|ForEach-Object{Write-Output ("Second client: "+$_)}
+            $online=($exit -eq 0 -and [bool]($remote -match '^TLS_TRACE_OK'))
             Write-Output "Guest HTTPS via encrypted peer (address redacted) success=$online"
             $ErrorActionPreference='Stop'
             $worker=Get-Process sing-box -ErrorAction Stop
@@ -268,7 +286,7 @@ function global:Add-Fixture([string]$Protocol,[string]$Id,[string]$Suffix){
         }elseif($state.state -ne 'Guarded'){throw 'Did not reach protected state'}
         1..4|ForEach-Object{if(Direct){throw 'Direct leak after failure'}}
         if((Echo-Through '198.18.11.7') -or (Echo-Through '2001:db8:7::1')){throw 'Challenge reachable after engine failure'}
-        $null=& $client --noproxy '*' --cacert $caBundle -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
+        $null=& $client $caBundle
         if($LASTEXITCODE -eq 0){throw 'Internet reachable after engine failure'}
         Write-Output 'PASS no guest echo payload or public HTTPS after engine loss'
         if($ok4 -and $ok6 -and $online){Write-Output 'Positive controls passed'}
