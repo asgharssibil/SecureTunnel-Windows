@@ -42,7 +42,7 @@ $originalVmPath=(Get-VMHost).VirtualMachinePath
 $changedVmPath=$false
 $block="DotClaudeBlock$tag"
 $script:appProxyObservations=0
-function Start-PrivateProxy {
+function Start-PrivateProxy([string]$configuration=$cfg) {
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=Join-Path $root 'sing-box.exe'
     $info.Arguments='run -c stdin'
@@ -57,7 +57,7 @@ function Start-PrivateProxy {
     if($script:proxy.StandardInput.Encoding.GetPreamble().Length -ne 0){throw 'Refusing to send profile with a BOM'}
     $script:discardOut=$script:proxy.StandardOutput.ReadToEndAsync()
     $script:discardErr=$script:proxy.StandardError.ReadToEndAsync()
-    try{$script:proxy.StandardInput.Write($cfg);$script:proxy.StandardInput.Close()}catch{throw 'Bundled VLESS proxy rejected configuration (redacted)'}
+    try{$script:proxy.StandardInput.Write($configuration);$script:proxy.StandardInput.Close()}catch{throw 'Bundled VLESS proxy rejected configuration (redacted)'}
     Start-Sleep -Seconds 2
     if($script:proxy.HasExited){throw 'Bundled VLESS proxy failed to start (redacted)'}
 }
@@ -191,6 +191,29 @@ try {
     $avail=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.Free -ge 64GB}|Sort-Object Free -Descending)
     Write-Output ("Host capacity: RAM={0:N1}GB, volumes with at least 64GB free={1}" -f ($sys.TotalPhysicalMemory/1GB),$avail.Count)
     if($sys.TotalPhysicalMemory -lt 6GB -or !$avail.Count){throw 'Hosted runner cannot meet Windows 11 guest resource requirements'}
+    # Establish the real provider connection immediately, before the time-consuming Windows guest setup.
+    $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
+    if($p.ExitCode -ne 0){throw 'Original RC1 installer failed'}
+    if(Get-NetTCPConnection -LocalPort 17890 -State Listen -ErrorAction SilentlyContinue){throw 'Disposable host preflight proxy port already occupied'}
+    $quickDoc=$cfg|ConvertFrom-Json
+    $quickDoc.inbounds[0].listen='127.0.0.1'
+    $quickDoc.inbounds[0].listen_port=17890
+    $quickCfg=$quickDoc|ConvertTo-Json -Depth 12 -Compress
+    try {
+        Start-PrivateProxy $quickCfg
+        $connected=$false
+        for($i=0;$i -lt 4;$i++){
+            $probe=@(& curl.exe --noproxy "" --proxy http://127.0.0.1:17890 --silent --fail --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>$null)
+            $exitIP=(($probe|Where-Object{$_ -match '^ip='}|Select-Object -First 1)-replace '^ip=','')
+            if($exitIP -and $exitIP -ne $hostIP){$connected=$true;break}
+            Start-Sleep -Seconds 2
+        }
+        if(!$connected){throw 'Host real VLESS preflight did not obtain a different public IP; no guest test attempted'}
+        Write-Output 'PASS REAL VLESS connection verified from loopback preflight: public exit IP differs from host (redacted)'
+    }finally{
+        $quickDoc=$null;$quickCfg=$null;$probe=$null;$exitIP=$null
+        Stop-PrivateProxy
+    }
     Write-Output 'Downloading official Windows 11 Enterprise LTSC evaluation ISO and Claude x64 MSIX on host, not via user VPN'
     Invoke-WebRequest 'https://go.microsoft.com/fwlink/?clcid=0x409&country=us&culture=en-us&linkid=2289029' -OutFile $iso -TimeoutSec 900
     Invoke-WebRequest 'https://claude.ai/api/desktop/win32/x64/msix/latest/redirect' -OutFile $msix -TimeoutSec 300
@@ -212,8 +235,6 @@ try {
         $index=$image.ImageIndex
         Write-Output ("PASS signed Microsoft installer and guest edition: {0}" -f $image.ImageName)
     }finally{if($mounted){Dismount-DiskImage -ImagePath $iso|Out-Null}}
-    $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
-    if($p.ExitCode -ne 0){throw 'Original preview installer failed'}
     # Preserve the product check for enough free space; use another disposable runner drive only if necessary.
     $vmDrive=(Get-Item -LiteralPath $originalVmPath).PSDrive
     if($vmDrive.Free -lt 64GB){
