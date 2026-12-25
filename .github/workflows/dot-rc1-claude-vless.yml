@@ -1,0 +1,42 @@
+name: RC1 VLESS connection preflight and Windows Claude VM retest (Dot)
+on:
+  push:
+    branches:
+      - 'dot/rc1-claude-vless-no-bom-ready'
+    paths:
+      - '.github/workflows/dot-rc1-claude-vless.yml'
+      - 'scripts/dot-rc1-claude-vless.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-lab:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact RC1 installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51611299096
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Native Windows PowerShell preflight
+        shell: powershell
+        run: |
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+      - name: Live VLESS fail-closed checks during actual Claude Desktop in original Windows VM
+        shell: powershell
+        env:
+          DOT_TEST_VLESS_JSON: ${{ secrets.DOT_TEST_VLESS_JSON }}
+        run: |
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          ./scripts/dot-rc1-claude-vless.ps1
