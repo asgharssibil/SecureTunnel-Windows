@@ -203,7 +203,7 @@ try {
         Start-PrivateProxy $quickCfg
         $connected=$false
         for($i=0;$i -lt 4;$i++){
-            $probe=@(& curl.exe --noproxy "" --proxy http://127.0.0.1:17890 --silent --fail --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>$null)
+            $probe=@(& curl.exe --noproxy localhost --proxy http://127.0.0.1:17890 --silent --fail --max-time 12 https://1.1.1.1/cdn-cgi/trace 2>$null)
             $exitIP=(($probe|Where-Object{$_ -match '^ip='}|Select-Object -First 1)-replace '^ip=','')
             if($exitIP -and $exitIP -ne $hostIP){$connected=$true;break}
             Start-Sleep -Seconds 2
