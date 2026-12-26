@@ -34,4 +34,4 @@ func run()reply{
  }
  list,e:=v.List(ctx);if e!=nil{return bad("VAULT_READ_FAILED")};return reply{Profiles:list}
 }
-func main(){_ = json.NewEncoder(os.Stdout).Encode(run())}
+func main(){if len(os.Args)==3&&os.Args[1]=="vm-gateway"{st,e:=os.Stdout.Stat();if e!=nil||st.Mode()&os.ModeNamedPipe==0{os.Exit(10)};os.Exit(gateway(os.Args[2]))};if len(os.Args)==2&&os.Args[1]=="exit-ip"{ip:=exitIP(context.Background(),nil);if ip==""{os.Exit(2)};os.Stdout.WriteString(ip);return};_ = json.NewEncoder(os.Stdout).Encode(run())}

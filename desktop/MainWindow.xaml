@@ -8,18 +8,24 @@
       <TextBlock Text="SECURETUNNEL" FontSize="26" FontWeight="SemiBold"/>
       <TextBlock Text="Windows development build — not for privacy protection" Foreground="#F2BB72" Margin="0,4,0,0"/>
     </StackPanel>
-    <TabControl Grid.Row="1" Margin="0,20,0,15" Background="#1A2632">
+    <TabControl x:Name="Sections" Grid.Row="1" Margin="0,20,0,15" Background="#1A2632">
       <TabItem Header="Connection">
         <ScrollViewer VerticalScrollBarVisibility="Auto"><Border Background="#1A2632" Padding="24">
           <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" TextBlock.Foreground="#E4EDF4">
-            <Border Width="116" Height="116" CornerRadius="58" BorderBrush="#64788A" BorderThickness="3" Margin="0,0,0,16">
-              <TextBlock Text="VPN" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border Width="64" Height="64" CornerRadius="32" BorderBrush="#64788A" BorderThickness="3" Margin="0,0,0,16">
+              <TextBlock Text="VPN" FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <TextBlock x:Name="ConnectionState" Text="Service status unknown" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
             <TextBlock x:Name="ProtectionState" Text="Protection: unknown" Foreground="#B4C5D3" Margin="0,8,0,20" TextAlignment="Center"/>
             <TextBlock x:Name="EngineState" Text="Engine: unknown" TextAlignment="Center" Margin="0,0,0,12"/>
             <TextBlock Text="Selected profile" Margin="0,0,0,6"/>
             <ComboBox x:Name="ConnectionProfile" DisplayMemberPath="Label" MinWidth="300" SelectionChanged="ConnectionProfileChanged" Margin="0,0,0,12"/>
+            <ComboBox x:Name="Scope" SelectionChanged="ScopeChanged" Margin="0,0,0,8" SelectedIndex="0">
+              <ComboBoxItem Content="VM only · فقط ماشین مجازی"/>
+              <ComboBoxItem Content="Entire Windows · کل ویندوز"/>
+            </ComboBox>
+            <TextBlock Text="VM only uses the name on the Virtual machine tab. Exit checks use 1.1.1.1 over the VPN." TextWrapping="Wrap" MaxWidth="490" Margin="0,0,0,6"/>
+            <TextBlock x:Name="GuestState" Foreground="#63EBD4" TextWrapping="Wrap" Margin="0,0,0,10"/>
             <WrapPanel HorizontalAlignment="Center">
               <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False" Click="ConnectClick"/>
               <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False" Click="DisconnectClick"/>
@@ -34,7 +40,7 @@
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel TextBlock.Foreground="#E4EDF4">
             <TextBlock Text="Saved profiles" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock Text="Encrypted for your Windows user. Native preview requires numeric server IPs and supported profiles." TextWrapping="Wrap" Margin="0,6,0,14"/>
+            <TextBlock Text="Encrypted for your Windows user. Paste server links, WireGuard or AmneziaWG, or restricted sing-box JSON. Endpoint domains use HTTPS DNS." TextWrapping="Wrap" Margin="0,6,0,14"/>
           </StackPanel>
           <WrapPanel Grid.Row="1">
             <Button Content="Paste profile" Click="ManualImportClick"/>
@@ -58,14 +64,14 @@
           <TextBlock Text="Check Connection for filter mode. Guest traffic requires a separate isolation test." Margin="0,0,0,8"/>
           <TextBlock Text="DNS and IPv6 leakage: not verified" Margin="0,0,0,8"/>
           <TextBlock Text="Public IP / location tests: not run" Margin="0,0,0,8"/>
-          <TextBlock Text="No external diagnostic traffic is generated automatically." TextWrapping="Wrap"/>
+          <TextBlock Text="VM sessions check HTTPS through the selected VPN." TextWrapping="Wrap"/>
         </StackPanel>
       </TabItem>
       <TabItem Header="Virtual machine">
        <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#1A2632">
         <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
           <TextBlock Text="Create an isolated virtual machine" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
-          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM and, with the box below ticked, installs Windows in it by itself. You need a Windows 10 or 11 ISO (a free download from Microsoft; Windows cannot be included in this app). Requires Windows Pro/Enterprise/Education with Hyper-V turned on. Windows asks for administrator permission once (this window itself stays unelevated). Isolation is NOT verified, and the VM has no internet until a host proxy exists."/>
+          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM and, with the box below ticked, installs Windows in it by itself. You need a Windows 10 or 11 ISO (a free download from Microsoft; Windows cannot be included in this app). Requires Windows Pro/Enterprise/Education with Hyper-V turned on. Windows asks for administrator permission once (this window itself stays unelevated). Select automatic setup for VM only. Use Workspace for daily work."/>
           <DockPanel Margin="0,0,0,10">
             <Button Content="Check again" DockPanel.Dock="Right" Click="VmRefreshClick" Margin="8,0,0,0"/>
             <TextBlock x:Name="VmHyperV" Text="Hyper-V: checking..." TextWrapping="Wrap" VerticalAlignment="Center"/>
@@ -74,7 +80,7 @@
           <TextBox x:Name="VmName" Text="AgentVM" MaxLength="63" Margin="0,2,0,8"/>
           <TextBlock Text="Role"/>
           <ComboBox x:Name="VmRole" SelectedIndex="0" Margin="0,2,0,8">
-            <ComboBoxItem Content="Agent (isolated network, host-only proxy address)"/>
+            <ComboBoxItem Content="Agent (host-enforced network isolation)"/>
             <ComboBoxItem Content="Lab (no network; for Kill Switch lab tests)"/>
           </ComboBox>
           <TextBlock Text="Windows ISO file"/>
@@ -83,7 +89,7 @@
             <TextBox x:Name="VmIso" IsReadOnly="True"/>
           </DockPanel>
           <Button Content="Get Windows ISO (opens Microsoft's website)" Click="VmGetIsoClick" HorizontalAlignment="Left"/>
-          <CheckBox x:Name="VmAuto" IsChecked="False" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (experimental, creates a disposable local administrator)"/>
+          <CheckBox x:Name="VmAuto" IsChecked="True" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (standard Workspace user and separate setup administrator)"/>
           <Button x:Name="VmCreate" Content="Create VM (administrator permission)" Click="VmCreateClick"/>
           <TextBlock x:Name="VmStatus" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel>
@@ -98,6 +104,6 @@
         </StackPanel>
       </TabItem>
     </TabControl>
-    <TextBlock Grid.Row="2" Text="Native preview checks routes only. Closing this window does not disconnect. Disconnect before uninstalling." TextWrapping="Wrap" Foreground="#B4C5D3"/>
+    <TextBlock Grid.Row="2" Text="Closing this window stops VM sessions. Disconnect host sessions explicitly before uninstalling." TextWrapping="Wrap" Foreground="#B4C5D3"/>
   </Grid>
 </Window>

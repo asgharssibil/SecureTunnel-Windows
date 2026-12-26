@@ -67,12 +67,7 @@ func Parse(raw string)(Result,error){
  if strings.HasPrefix(s,"[Interface]")||strings.HasPrefix(strings.ToLower(s),"[interface]"){
   w,e:=profile.ParseWire(raw,false);if e!=nil{return Result{},errors.New("invalid native configuration")};return Result{Candidates:[]Candidate{{w.Engine(),raw}}},nil
  }
- if strings.HasPrefix(s,"{"){
-  var j map[string]json.RawMessage
-  if json.Unmarshal([]byte(s),&j)!=nil||j==nil{return Result{},errors.New("invalid JSON configuration")}
-  if j["outbounds"]==nil&&j["endpoints"]==nil{return Result{},errors.New("unrecognized JSON configuration")}
-  return Result{Candidates:[]Candidate{{"sing-box JSON",raw}}},nil
- }
+ if strings.HasPrefix(s,"{")||strings.HasPrefix(s,"["){return serversJSON(s)}
  if !strings.Contains(s,"://"){if b,ok:=decode(s);ok{
   s=string(b)
   if strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.TrimPrefix(s,"\ufeff"))),"[interface]"){

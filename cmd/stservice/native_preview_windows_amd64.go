@@ -212,8 +212,8 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
     if err!=nil || (!s.globalGuard && g.Release(ctx)!=nil) { return true,44 }
     f.manager,err=lifecycle.NewWithMode(ctx,g,f,20*time.Second,lifecycle.Smart)
     if err!=nil || (resume && f.manager.RestoreHold()!=nil) { return true,45 }
-    // IP literals only. Never resolve a supplied hostname on the host.
-    bootstrap,err:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),nil)
+    // Endpoint lookup is restricted to fixed-address HTTPS.
+    bootstrap,err:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),session.SecureLookup)
     if err!=nil { return true,46 }
     stage:=session.Provision(bootstrap,f.stage)
     commands,err:=control.Listen(control.PipeName,s.userSID)

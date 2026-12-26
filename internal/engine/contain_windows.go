@@ -1,7 +1,7 @@
 //go:build windows
 
 package engine
-import("errors";"os";"os/exec";"sync";"unsafe";"golang.org/x/sys/windows")
+import("context";"path/filepath";"errors";"os";"os/exec";"sync";"unsafe";"golang.org/x/sys/windows")
 // Assign the engine to a kill-on-close job before sending configuration.
 // No configuration can be processed before successful assignment. Windows
 // process creation itself is not suspended; the pinned engine must read stdin
@@ -26,4 +26,15 @@ func startContained(c *exec.Cmd,config string)(func(),error){
  // The child owns the read end; closing the job breaks this pipe on failure.
  go func(){defer writer.Close();_,_=writer.WriteString(config)}()
  return closeJob,nil
+}
+
+// StartVMGateway runs only the pinned userspace binary, with no host TUN.
+func StartVMGateway(ctx context.Context,path,digest,config string)(<-chan error,func(),error){
+ if e:=VerifyBinary(path,digest);e!=nil{return nil,nil,e}
+ c:=exec.CommandContext(ctx,path,"run","-c","stdin")
+ c.Dir=filepath.Dir(path)
+ closeJob,e:=startContained(c,config);if e!=nil{return nil,nil,e}
+ done:=make(chan error,1)
+ go func(){done<-c.Wait();closeJob()}()
+ return done,closeJob,nil
 }

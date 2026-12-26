@@ -236,7 +236,8 @@ function Invoke-Setup {
         if ($prior.Group -ne $RuleGroup) { throw 'Firewall rule name already in use.' }
         $prior | Remove-NetFirewallRule -Confirm:$false
     }
-    New-NetFirewallRule -Name $RuleName -DisplayName "SecureTunnel agent proxy ($SwitchName)" -Group $RuleGroup `
+    $app=Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'sing-box.exe'
+    New-NetFirewallRule -Program $app -Name $RuleName -DisplayName "SecureTunnel agent proxy ($SwitchName)" -Group $RuleGroup `
         -Direction Inbound -Action Allow -Protocol TCP -LocalAddress $HostAddress -LocalPort $ProxyPort `
         -RemoteAddress $VMAddress -InterfaceAlias $HostAlias -Profile Any | Out-Null
 
@@ -324,18 +325,21 @@ function Invoke-Verify {
     if ($ics -and $ics.Status -eq 'Running') { Add-Result $r 'Internet Connection Sharing' 'WARN' 'service is running; make sure nothing is shared to this switch' }
     else { Add-Result $r 'Internet Connection Sharing' 'PASS' 'not running' }
 
-    $rule = Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue
+    $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $RuleName -ErrorAction SilentlyContinue
     if ($rule -and $rule.Enabled -eq 'True' -and $rule.Action -eq 'Allow') { Add-Result $r 'Proxy allow rule' 'PASS' $RuleName } else { Add-Result $r 'Proxy allow rule' 'FAIL' "Rule $RuleName is missing or disabled" }
 
     $conn = Get-NetConnectionProfile -InterfaceAlias $HostAlias -ErrorAction SilentlyContinue
     if ($conn) {
         $profileName = [string]$conn.NetworkCategory
         if ($profileName -eq 'DomainAuthenticated') { $profileName = 'Domain' }
-        $fw = Get-NetFirewallProfile -Name $profileName -ErrorAction SilentlyContinue
+        $fw = Get-NetFirewallProfile -PolicyStore ActiveStore -Name $profileName -ErrorAction SilentlyContinue
         if ($fw -and $fw.Enabled -eq 'True' -and $fw.DefaultInboundAction -eq 'Block') { Add-Result $r 'Firewall inbound default' 'PASS' "$profileName profile: enabled, default inbound Block" }
         else { Add-Result $r 'Firewall inbound default' 'FAIL' "$profileName profile is disabled or its default inbound action is not Block; the VM could reach host services" }
     }
-    else { Add-Result $r 'Firewall inbound default' 'WARN' 'no connection profile for the host adapter yet (it appears when a VM is attached)' }
+    else {
+        $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+        if($profiles.Count -ne 3 -or ($profiles|Where-Object {$_.Enabled -ne 'True' -or $_.DefaultInboundAction -ne 'Block'})){Add-Result $r 'Firewall inbound default' 'FAIL' 'unverified effective defaults'}
+    }
 
     if ($VMName) {
         try {

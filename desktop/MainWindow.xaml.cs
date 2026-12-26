@@ -28,21 +28,31 @@ public partial class MainWindow : Window
             VmCheckAsync();
             await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start();
         };
-        Closed += (_,_)=>statusTimer.Stop();
+        Closed += (_,_)=>{statusTimer.Stop();guestCancel?.Cancel();};
+        if(Environment.GetCommandLineArgs().Contains("--resume-vm"))Sections.SelectedIndex=3;
     }
     private void UpdateControls(){
         if(ConnectButton==null||DisconnectButton==null||ConnectionProfile==null)return;
+        if(Scope==null||VmName==null)return;
+        Scope.IsEnabled=guestCancel==null&&!serviceBusy&&serviceState=="Disconnected";
+        VmName.IsEnabled=guestCancel==null;
+        ConnectionProfile.IsEnabled=guestCancel==null;
+        if(guestCancel!=null){
+            ConnectButton.IsEnabled=false;DisconnectButton.IsEnabled=true;return;
+        }
         ConnectButton.IsEnabled=CanOperate&&!busy&&!serviceBusy&&!profilesBusy&&ConnectionProfile.SelectedItem is ProfileItem;
         DisconnectButton.IsEnabled=CanOperate&&!busy&&!serviceBusy&&(serviceState=="Connected"||serviceState=="Guarded"||serviceState=="Error");
         ConnectButton.Content=serviceState=="Connected"?"Switch":"Connect";
     }
-    private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e)=>UpdateControls();
+    private void ConnectionProfileChanged(object sender,System.Windows.Controls.SelectionChangedEventArgs e){SelectScope();UpdateControls();}
     private async void RefreshClick(object sender,RoutedEventArgs e)=>await RefreshAsync();
     private async void ConnectClick(object sender,RoutedEventArgs e){
         if(!CanOperate||busy||serviceBusy||ConnectionProfile.SelectedItem is not ProfileItem p)return;
         // Never initiate a connection until the selected profile has been
         // accepted by the authenticated service.
         if(profilesBusy)return;
+        if(Scope.SelectedIndex==0&&serviceState=="Disconnected"){await ConnectGuest(p);return;}
+        if(Scope.SelectedIndex!=1||guestCancel!=null)return;
         if(routePreview){
             string extra=p.Protocol=="WireGuard"?"Requires the official WireGuard 1.1.1 x64 client installed separately.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
             if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. The service checks adapter routes only. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
@@ -52,13 +62,14 @@ public partial class MainWindow : Window
         profilesBusy=true;UpdateControls();
         try{
             var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
-            if(provision.Error!=null){CommandState.Text=pendingInfo=routePreview?"Profile rejected. Check numeric endpoint, tunnel address, allowed routes and installed engine.":"Selected profile was not accepted by the service.";return;}
+            if(provision.Error!=null){CommandState.Text=pendingInfo=routePreview?"Profile rejected. Check endpoint, tunnel address, allowed routes and installed engine.":"Selected profile was not accepted by the service.";return;}
             if(!CanOperate||serviceBusy){CommandState.Text="Service is no longer ready.";return;}
             await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
         }catch{CommandState.Text="Profile provisioning unavailable.";}
         finally{profilesBusy=false;UpdateControls();}
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
+        if(guestCancel!=null){guestCancel.Cancel();return;}
         if(!CanOperate||busy||serviceBusy||profilesBusy)return;
         pendingInfo=null;
         if(globalGuard&&MessageBox.Show(this,"Release system filters and allow direct internet access?","Disconnect",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
@@ -84,13 +95,13 @@ public partial class MainWindow : Window
             ProtectionState.Text=reply.LabMode?"LAB ONLY — global protection unverified":"Protection: "+reply.Protection;
             EngineState.Text=$"Engine: {(reply.Engine==""?"none":reply.Engine)} · Generation: {reply.Generation}";
             if(routePreview){
-                ConnectionState.Text=reply.State switch{
+                ConnectionState.Text="Windows · "+(reply.State switch{
                     "Connected"=>"Tunnel route ready",
                     "Guarded"=>"Tunnel stopped",
                     _=>reply.State
-                };
+                });
                 ProtectionState.Text=globalGuard?(reply.State=="Guarded"?"System filters held. Disconnect restores direct access.":reply.State=="Connected"?"System filters enabled. Internet and leak checks unverified.":reply.State=="Disconnected"?"System filters off. Select a numeric proxy profile.":"System filter status unknown."):"Service-only guard. No system kill switch or internet verification.";
-                CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"Use an IP endpoint. WireGuard needs the official 1.1.1 x64 client.";
+                CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"WireGuard requires the bundled signed client.";
                 return;
             }
             CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"To test connections, select Native VPN preview during setup.";
@@ -101,7 +112,7 @@ public partial class MainWindow : Window
     }
     private async Task ProfilesAsync(string operation,string? input=null,string? id=null)
     {
-        if(profilesBusy)return;
+        if(profilesBusy||guestCancel!=null)return;
         profilesBusy=true;ProfilesStatus.Text="Working…";
         try{
             var reply=await ProfilesClient.RunAsync(operation,input,id);
@@ -151,7 +162,7 @@ public partial class MainWindow : Window
         submit.Click+=(_,_)=>dialog.DialogResult=true;
         var accepted=dialog.ShowDialog()==true;
         var raw=accepted?entry.Text:"";entry.Clear();
-        if(accepted&&!string.IsNullOrWhiteSpace(raw))await ProfilesAsync("import",raw);
+        if(accepted&&!string.IsNullOrWhiteSpace(raw)){if(raw.Trim().StartsWith("https://",StringComparison.OrdinalIgnoreCase)){SubscriptionUrl.Password=raw.Trim();FetchClick(sender,e);}else await ProfilesAsync("import",raw);}
     }
     private async void FetchClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;

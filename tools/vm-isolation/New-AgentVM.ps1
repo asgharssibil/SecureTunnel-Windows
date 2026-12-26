@@ -346,15 +346,14 @@ try {
         }
         else { throw 'No active Hyper-V network adapter.' }
 
-        $proxy = '@@HOST@@:@@PORT@@'
-        & netsh.exe winhttp set proxy "proxy-server=$proxy" 'bypass-list=<local>' | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'WinHTTP could not be configured.' }
-        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-        Set-ItemProperty -Path $key -Name ProxyEnable -Value 1 -Type DWord
-        Set-ItemProperty -Path $key -Name ProxyServer -Value $proxy -Type String
-        Set-ItemProperty -Path $key -Name ProxyOverride -Value '<local>' -Type String
-        foreach ($n in 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') { [Environment]::SetEnvironmentVariable($n, "http://$proxy", 'Machine') }
-        [Environment]::SetEnvironmentVariable('NO_PROXY', 'localhost,127.0.0.1', 'Machine')
+        # No proxy variables. The host supplies a temporary authenticated
+        # guest tunnel via PowerShell Direct only after VPN verification.
+        Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses '1.1.1.1'
+        $policy='HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+        New-Item $policy -Force | Out-Null
+        foreach($key in 'fDisableCdm','fDisableClip','fDisableCpm','fDisablePNPRedir'){
+            New-ItemProperty $policy -Name $key -PropertyType DWord -Value 1 -Force | Out-Null
+        }
     }
     Set-Content -LiteralPath 'C:\Windows\Temp\securetunnel-ready.txt' -Value 'setup-v1' -Encoding Ascii
 }
@@ -503,7 +502,7 @@ try {
             New-VHD -Path $diskPath -SizeBytes ([int64]$DiskGB * 1GB) -Dynamic | Out-Null
             $vm = New-VM -Name $Name -Generation 2 -MemoryStartupBytes ([int64]$MemoryGB * 1GB) -VHDPath $diskPath
             $script:CreatedVm = $Name
-            Set-VM -VM $vm -Notes 'SecureTunnel AgentVM v1'
+            Set-VM -VM $vm -Notes 'SecureTunnel AgentVM v1' -AutomaticStartAction Nothing
             Set-VMMemory -VM $vm -DynamicMemoryEnabled $false
             Set-VMProcessor -VM $vm -Count $CpuCount
             Set-VM -VM $vm -AutomaticCheckpointsEnabled $false -CheckpointType Standard
@@ -557,6 +556,27 @@ try {
                     Complete-Script 3
                 }
 
+                if($Role -eq 'Agent'){
+                    $userPass=New-RandomPassword
+                    $userSecure=ConvertTo-SecureString $userPass -AsPlainText -Force
+                    Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $userSecure -ErrorAction Stop -ScriptBlock {
+                        param([securestring]$pw)
+                        $ErrorActionPreference='Stop'
+                        $u=New-LocalUser -Name 'Workspace' -Password $pw -Description 'Standard desktop account'
+                        $users=Get-LocalGroup -SID 'S-1-5-32-545'
+                        if(!(Get-LocalGroupMember $users.Name|Where-Object {$_.SID -eq $u.SID})){Add-LocalGroupMember $users.Name -Member $u}
+                        $admins=Get-LocalGroup -SID 'S-1-5-32-544'
+                        if(Get-LocalGroupMember $admins.Name|Where-Object {$_.SID -eq $u.SID}){throw 'Unexpected privilege'}
+                        $win='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI'
+                        Set-ItemProperty $win LastLoggedOnUser '.\Workspace'
+                        Set-ItemProperty $win LastLoggedOnSAMUser '.\Workspace'
+                        Set-ItemProperty $win LastLoggedOnUserSID $u.SID.Value
+                        New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name agent -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue|Out-Null
+                    }
+                    $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
+                    $null=New-Item $saved -ItemType Directory -Force
+                    $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
+                }
                 Stop-VM -VM $vm -Confirm:$false
                 $vm = Get-VM -Id $vm.Id
                 if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
@@ -571,12 +591,18 @@ try {
 
                 Write-Host ''
                 Write-Host "VM '$Name' is installed and running. A checkpoint '$label' was taken before first use."
-                Write-Host 'Sign-in: user "agent". Save this password now:'
-                Write-Host "    $password" -ForegroundColor Green
+                if($Role -eq 'Agent'){
+                    if($Pause){
+                        Add-Type -AssemblyName System.Windows.Forms
+                        [void][System.Windows.Forms.MessageBox]::Show("Sign in as Workspace. Save this password now. "+$userPass,"Standard guest account")
+                    }else{
+                        $userSecure|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("user-"+$vm.Id+".dpapi")) -Encoding ASCII
+                    }
+                }else{ Write-Host "Lab admin: $password" -ForegroundColor Green }
                 Write-Host 'Automatic sign-in for setup is disabled now.'
                 if ($Role -eq 'Agent') {
                     Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the host proxy)."
-                    Write-Host 'There is NO internet in the VM until a proxy listens there. This tool does not start that proxy and does not connect a VPN.' -ForegroundColor Yellow
+                    Write-Host 'Select VM only in SecureTunnel to start the guest VPN.' -ForegroundColor Yellow
                 }
                 Write-Host 'Windows is not activated. Nothing has been proven about isolation: follow docs/VM_ISOLATION.md and the manual checks.'
             }
@@ -603,7 +629,11 @@ try {
                 $disks = @(Get-VMHardDiskDrive -VM $vm)
                 if ($disks.Count -ne 1 -or $disks[0].Path -ne $ownDisk) { throw 'Check virtual disk ownership and wait for checkpoint merging.' }
             }
+            $ownedId=$vm.Id
             Remove-VM -VM $vm -Force
+            foreach($key in 'guest','user'){
+                Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA "SecureTunnelWindows\$key-$ownedId.dpapi") -ErrorAction SilentlyContinue
+            }
             if ($DeleteDisk) {
                 foreach ($d in @($ownDisk,$answer)) { if (Test-Path -LiteralPath $d -PathType Leaf) { Remove-Item -LiteralPath $d -Force } }
             }

@@ -19,7 +19,7 @@ $flags = ($pinned.GetEnumerator() | ForEach-Object {
 }) -join ' '
 go build -mod=readonly -trimpath -ldflags $flags -o (Join-Path $out 'SecureTunnel.Service.exe') ./cmd/stservice
 if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
-go build -mod=readonly -trimpath -ldflags '-H=windowsgui' -o (Join-Path $out 'SecureTunnel.Profiles.exe') ./cmd/stprofiles
+go build -mod=readonly -trimpath -ldflags ("-H=windowsgui -X main.gatewaySHA="+(Get-FileHash .\sing-box.exe).Hash.ToLowerInvariant()) -o (Join-Path $out 'SecureTunnel.Profiles.exe') ./cmd/stprofiles
 if ($LASTEXITCODE -ne 0) { throw 'Profiles helper build failed' }
 $runtimeFiles = @('SecureTunnel.AWG.exe','tunnel.dll','wintun.dll','sing-box.exe','SecureTunnel.Wfp.dll','wireguard-amd64-1.1.1.msi')
 foreach ($f in $runtimeFiles) {

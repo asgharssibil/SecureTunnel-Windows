@@ -1,6 +1,6 @@
 ; Preview. Native route support is optional and requires separate connection consent.
 #define AppName "SecureTunnel Windows Development"
-#define AppVersion "0.3.0-rc1"
+#define AppVersion "0.4.0-rc1"
 [Setup]
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}
@@ -26,8 +26,9 @@ UsePreviousAppDir=no
 [Files]
 Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Tasks]
+Name: "wgclient"; Description: "Install signed WireGuard client if missing (shared Windows component)"; Flags: unchecked
 Name: "globalguard"; Description: "System-wide kill switch (isolated VM only, proxy profiles only, may block all network access until Disconnect or uninstall)"; Flags: unchecked
-Name: "native"; Description: "Native VPN preview (automatic Windows service, no system-wide kill switch)"; Flags: unchecked
+Name: "native"; Description: "VPN service (included in interactive setup)"; Flags: unchecked; Check: WizardSilent
 ; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
 ; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.
 Name: "hyperv"; Description: "Turn on Hyper-V (needed to create the isolated virtual machine; Windows asks you to restart afterwards)"; Flags: unchecked; Check: HyperVCanBeEnabled
@@ -97,8 +98,13 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    if WizardIsTaskSelected('wgclient') then begin
+      if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\tools\vm-isolation\Install-WireGuard.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+        RaiseException('Cannot start WireGuard setup.')
+      else if Code <> 0 then RaiseException('WireGuard publisher verification or installation failed.');
+    end;
     InstallMode := '--install-development-status';
-    if WizardIsTaskSelected('native') then
+    if (not WizardSilent) or WizardIsTaskSelected('native') then
       InstallMode := '--install-route-preview';
     if WizardIsTaskSelected('globalguard') then
       InstallMode := '--install-global-guard';
@@ -107,7 +113,10 @@ begin
     else if Code <> 0 then
       RaiseException('Development status service rejected registration. Existing services were not overwritten.');
     if HyperVCanBeEnabled and (WizardIsTaskSelected('hyperv') or (WizardSilent and (ExpandConstant('{param:EnableHyperV|0}') = '1'))) then
+    begin
       EnableHyperV;
+      if RestartWanted then RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\RunOnce', 'SecureTunnelResume', '"' + ExpandConstant('{app}\SecureTunnel.Desktop.exe') + '" --resume-vm');
+    end;
   end;
 end;
 
