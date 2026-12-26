@@ -71,7 +71,7 @@ func Parse(raw string)(Result,error){
  if !strings.Contains(s,"://"){if b,ok:=decode(s);ok{
   s=strings.TrimSpace(strings.TrimPrefix(string(b),"\ufeff"))
   if strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.TrimPrefix(s,"\ufeff"))),"[interface]"){
-   w,e:=profile.ParseWire(s,false);if e!=nil{return Result{},errors.New("invalid encoded native configuration")}
+   w,e:=profile.ParseWire(string(b),false);if e!=nil{return Result{},errors.New("invalid encoded native configuration")}
    return Result{Candidates:[]Candidate{{w.Engine(),w.Original()}}},nil
   }
   if strings.HasPrefix(s,"{")||strings.HasPrefix(s,"["){return serversJSON(s)}

@@ -1,6 +1,12 @@
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable CI only'}
     # Windows PowerShell may prepend a UTF-8 BOM when it opens redirected stdin.
     [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+    for($i=0;$i -lt 40;$i++){
+        $ip=Get-NetIPAddress -IPAddress 10.77.0.1 -InterfaceAlias 'vEthernet (AgentLAN)' -ErrorAction SilentlyContinue
+        if($ip.AddressState -eq 'Preferred'){break}
+        Start-Sleep -Milliseconds 500
+    }
+    if($ip.AddressState -ne 'Preferred'){throw 'Internal test IP not ready'}
     $key=[guid]::NewGuid().ToString('N')
     $engine=Join-Path $root 'sing-box.exe'
     $fixture=(Resolve-Path .\dot-setup\fixture.exe).Path

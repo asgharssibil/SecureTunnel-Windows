@@ -55,7 +55,7 @@ func exitIP(ctx context.Context,proxy *url.URL)string{
 }
 func gateway(id string)int{
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
- go func(){var b [1]byte;os.Stdin.Read(b[:]);cancel()}()
+ go func(){_,_=io.Copy(io.Discard,os.Stdin);cancel()}()
  v,e:=vault.New(filepath.Join(os.Getenv("LOCALAPPDATA"),"SecureTunnelWindows"));if e!=nil{return 11}
  protocol,raw,e:=v.Selected(ctx,id);if e!=nil{return 12}
  boot,e:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),session.SecureLookup);if e!=nil{return 13}
