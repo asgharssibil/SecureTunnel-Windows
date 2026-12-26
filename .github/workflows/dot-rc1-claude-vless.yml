@@ -1,11 +1,11 @@
-name: RC1 VLESS connection preflight and Windows Claude VM retest (Dot)
+name: RC1 guest session and offline Claude diagnostic (Dot)
 on:
   push:
     branches:
-      - 'dot/rc1-claude-vless-90min'
+      - 'dot/rc1-guest-session-diagnostic'
     paths:
       - '.github/workflows/dot-rc1-claude-vless.yml'
-      - 'scripts/dot-rc1-claude-vless.ps1'
+      - 'scripts/dot-rc1-guest-session-diagnostic.ps1'
 permissions:
   contents: read
   actions: read
@@ -31,12 +31,10 @@ jobs:
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
-      - name: Live VLESS fail-closed checks during actual Claude Desktop in original Windows VM
+      - name: Credential-free original guest and Claude offline isolation diagnostic
         shell: powershell
-        env:
-          DOT_TEST_VLESS_JSON: ${{ secrets.DOT_TEST_VLESS_JSON }}
         run: |
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
           $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
           $ProgressPreference = 'SilentlyContinue'
-          ./scripts/dot-rc1-claude-vless.ps1
+          ./scripts/dot-rc1-guest-session-diagnostic.ps1
