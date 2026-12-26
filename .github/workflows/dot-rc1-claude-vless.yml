@@ -2,7 +2,7 @@ name: RC1 VLESS connection preflight and Windows Claude VM retest (Dot)
 on:
   push:
     branches:
-      - 'dot/rc1-claude-vless-90min'
+      - 'dot/rc1-claude-vless-guest-ready'
     paths:
       - '.github/workflows/dot-rc1-claude-vless.yml'
       - 'scripts/dot-rc1-claude-vless.ps1'
