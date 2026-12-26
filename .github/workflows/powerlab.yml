@@ -1,28 +1,46 @@
-name: Check available Windows host power and virtualization capabilities
+name: Windows 11 nested host power verification
 on:
   push:
     branches: ['codex/rc4-powerlab-20261227']
 permissions:
   contents: read
+  actions: read
 jobs:
-  check:
+  windows-lab:
+    env:
+      GUEST_RELEASE: '11'
     runs-on: windows-2022
-    timeout-minutes: 8
+    timeout-minutes: 115
     steps:
-      - name: Check host power support and disposable nested VM boot
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Fetch exact RC installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
+      - name: Fetch peer fixture for disposable guests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
+      - name: Check Windows installation, GUI, data plane and failure handling
         shell: powershell
         run: |
-          $ErrorActionPreference='Stop'
-          powercfg /a
-          $name='STPower'+[guid]::NewGuid().ToString('N')
-          $vm=New-VM -Name $name -Generation 2 -NoVHD -MemoryStartupBytes 4GB
-          try{
-              Set-VMProcessor -VM $vm -Count 2 -ExposeVirtualizationExtensions $true
-              Start-VM -VM $vm
-              Start-Sleep 5
-              if((Get-VM -Id $vm.Id).State -ne 'Running'){throw 'Nested boot unavailable'}
-              Write-Host 'PASS outer VM starts with virtualization exposed'
-          }finally{
-              if((Get-VM -Id $vm.Id).State -ne 'Off'){Stop-VM -VM $vm -Force -TurnOff}
-              Remove-VM -VM $vm -Force
-          }
+          # Run in the same Windows PowerShell edition used by the shipped VM script.
+          # Avoid inheriting PowerShell 7 module paths into a Windows PowerShell child.
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+          Write-Host 'PASS native Windows PowerShell child security module preflight'
+          ./scripts/powerlab.ps1
