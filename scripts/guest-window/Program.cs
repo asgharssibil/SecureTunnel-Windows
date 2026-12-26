@@ -74,7 +74,10 @@ class Program {
     File.WriteAllText(args[1],"ready");
     stage="stop";
     await Until(()=>File.Exists(args[2]),350);
-    if(host)Console.WriteLine("Windows HTTPS checked = "+Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"));
+    if(host){
+     for(int i=0;i<200&&!Find<TextBlock>("HostExit").Text.Contains("HTTPS exit");i++)await Task.Delay(200);
+     Console.WriteLine("Windows HTTPS checked = "+Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"));
+    }
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
     if(host)await Until(()=>status.Text.Contains("Disconnected"),30);
     await Task.Delay(3000);app.Shutdown(0);

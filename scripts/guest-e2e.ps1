@@ -179,14 +179,21 @@ try {
         if($code){throw 'Transfer or DNS failed'}
     }
     $failed=@()
-    foreach($scope in 'Guest','Windows'){
+    $scopes=@('Guest','Windows')
+    if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
+    foreach($scope in $scopes){
         if($scope -eq 'Windows'){
             # Test the Windows client inside the disposable guest. Limit the
             # temporary port exceptions to the three CI fixtures on the host.
             if((Get-VM $agent).Notes -ne 'SecureTunnel AgentVM v1'){throw 'Unexpected test VM'}
             Copy-Item $setup -Destination C:\Windows\Temp\install.exe -ToSession $session
-            Invoke-Command -Session $session -ArgumentList $expected -ScriptBlock {
-                param($digest)
+            # Independent signed MSI verification on the connected lab host.
+            $msi=Join-Path $root 'wireguard-amd64-1.1.1.msi'
+            $auth=Get-AuthenticodeSignature -LiteralPath $msi
+            if($auth.Status -ne 'Valid' -or $auth.SignerCertificate.Subject -notmatch 'WireGuard'){throw 'Lab MSI publisher check failed'}
+            $msiHash=(Get-FileHash $msi).Hash
+            Invoke-Command -Session $session -ArgumentList $expected,$msiHash -ScriptBlock {
+                param($digest,$msiHash)
                 $ErrorActionPreference='Stop'
                 if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Guest required'}
                 if((Get-FileHash C:\Windows\Temp\install.exe).Hash -ne $digest){throw 'Guest installer changed'}
@@ -200,7 +207,17 @@ try {
                 try{
                     $wg=Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "'+$dir+'\tools\vm-isolation\Install-WireGuard.ps1"') -Wait -PassThru
                     if($wg.ExitCode){throw 'WG install failed'}
-                }catch{Write-Output 'FAIL WireGuard MSI installation in offline guest'}
+                    Write-Output 'PASS WireGuard client setup in offline guest'
+                }catch{
+                    $global:stMissingAuto=$true
+                    Write-Output 'FAIL automatic WireGuard verification or installation inside offline guest'
+                    # Independently test Windows routing with the host-verified
+                    # package. Preserve the automatic setup failure separately.
+                    $pkg=Join-Path $dir 'wireguard-amd64-1.1.1.msi'
+                    if((Get-FileHash $pkg).Hash -ne $msiHash){throw 'Guest MSI differs from signed lab package'}
+                    $wg=Start-Process msiexec.exe -ArgumentList ('/i "'+$pkg+'" /qn /norestart DO_NOT_LAUNCH=1') -Wait -PassThru
+                    Write-Output ("Separately provisioned signed client exit "+$wg.ExitCode)
+                }
                 Write-Output 'PASS clean installation inside Windows guest'
             }
             foreach($part in Get-ChildItem "$harness\GuestWindow.*" -File){
@@ -208,6 +225,11 @@ try {
                 Copy-Item -LiteralPath $part.FullName -Destination $target -ToSession $session
                 $received=Invoke-Command -Session $session -ArgumentList $target -ScriptBlock {param($path) (Get-FileHash $path).Hash}
                 if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
+            }
+            # The SS fixture, unlike the TCP-only VM relay, also uses UDP.
+            New-NetFirewallRule -DisplayName 'Guest SS datagrams' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol UDP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
+            foreach($d in 'Inbound','Outbound'){
+                Add-VMNetworkAdapterExtendedAcl -VMName $agent -Action Allow -Direction $d -Protocol UDP -LocalIPAddress 10.77.0.2 -RemoteIPAddress 10.77.0.1 -RemotePort '18991' -Weight 194
             }
             foreach($port in 18991,18992,18993){
                 $protocol='TCP';$app=$engine
@@ -335,6 +357,10 @@ try {
                 if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
             }
         }
+    }
+    if($scopes -contains 'Windows'){
+        $auto=Invoke-Command -Session $session -ScriptBlock {$global:stMissingAuto}
+        if($auto){$failed+='WireGuard-automatic-setup'}
     }
     if($failed.Count){throw ("Unqualified cases "+($failed -join ', '))}
 } finally {
