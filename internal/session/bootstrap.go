@@ -16,25 +16,8 @@ import(
 // EndpointSpec contains only the destination, never authentication data.
 // TLS SNI and transport Host headers must not become DNS lookup targets.
 type EndpointSpec struct{ Host string; Port uint16 }
-func canonicalHost(host string)(string,error){
- bad:=errors.New("invalid endpoint host")
- if a,e:=netip.ParseAddr(host);e==nil{
-  if !usableEndpointIP(a){return "",bad};return a.String(),nil
- }
- host=strings.ToLower(strings.TrimSuffix(host,"."))
- if len(host)==0||len(host)>253{return "",bad}
- letter:=false
- for _,label:=range strings.Split(host,"."){
-  if len(label)==0||len(label)>63||label[0]=='-'||label[len(label)-1]=='-'{return "",bad}
-  for _,c:=range label{
-   if c>='a'&&c<='z'{letter=true}else if !(c>='0'&&c<='9'||c=='-'){return "",bad}
-  }
- }
- if !letter{return "",bad};return host,nil
-}
-func usableEndpointIP(a netip.Addr)bool{
- return a.IsValid()&&!a.IsUnspecified()&&!a.IsMulticast()&&!a.IsLoopback()&&!a.IsLinkLocalUnicast()&&!a.Is4In6()&&a.Zone()==""
-}
+func canonicalHost(host string)(string,error){return profile.CanonicalHost(host)}
+func usableEndpointIP(a netip.Addr)bool{return profile.UsableEndpointIP(a)}
 func boundedDecode(s string)([]byte,error){
  for _,enc:=range []*base64.Encoding{base64.StdEncoding,base64.RawStdEncoding,base64.URLEncoding,base64.RawURLEncoding}{
   if b,e:=enc.DecodeString(s);e==nil&&len(b)>0&&len(b)<=65536{return b,nil}

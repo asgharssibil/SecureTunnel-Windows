@@ -642,7 +642,7 @@ try {
                 $cred=[pscredential]::new('agent',(ConvertTo-SecureString $password -AsPlainText -Force))
                 if($Role -eq 'Agent'){
                     $pending=Join-Path $folder ("pending-"+$vm.Id+".dpapi")
-                    $cred.Password|ConvertFrom-SecureString|Set-Content -LiteralPath $pending -Encoding ASCII -NoClobber
+                    $cred.Password|ConvertFrom-SecureString|Out-File -LiteralPath $pending -Encoding ASCII -NoClobber
                 }
             }
             Start-VM -VM $vm

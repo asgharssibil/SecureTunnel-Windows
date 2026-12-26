@@ -4,9 +4,12 @@ import("context";"errors";"io";"net/http";"time")
 // Direct network policy and explicit consent must be enforced by its caller.
 // No redirects, no public resolver fallback, and no response URL in errors.
 func Fetch(ctx context.Context,source string)(Result,error){
- u,e:=SourceURL(source);if e!=nil{return Result{},e}
  transport:=http.DefaultTransport.(*http.Transport).Clone();transport.Proxy=nil
  defer transport.CloseIdleConnections()
+ return fetch(ctx,source,transport)
+}
+func fetch(ctx context.Context,source string,transport http.RoundTripper)(Result,error){
+ u,e:=SourceURL(source);if e!=nil{return Result{},e}
  client:=&http.Client{Transport:transport,Timeout:20*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  req,e:=http.NewRequestWithContext(ctx,http.MethodGet,u.String(),nil);if e!=nil{return Result{},errors.New("subscription request invalid")}
  req.Header.Set("User-Agent","SecureTunnel-Windows/development")

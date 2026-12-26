@@ -2,7 +2,7 @@ package subscription
 import(
  "bytes"
  "encoding/json"
- "securetunnel/windows/internal/session"
+ "securetunnel/windows/internal/profile"
  "errors"
  "net"
  "net/url"
@@ -98,6 +98,6 @@ func translate(v safeServer)(Candidate,error){
   a,e:=netip.ParseAddr(v.Server);if e!=nil{a=netip.MustParseAddr("192.0.2.1")}
   raw:=u.String()
   if _,e=engine.CompileProxyLink(raw,a,netip.MustParseAddr("1.1.1.1"));e!=nil{return Candidate{},ErrJSON}
-  if _,e=session.CandidateEndpoint(u.Scheme,raw);e!=nil{return Candidate{},ErrJSON}
+  if _,e=profile.CanonicalHost(v.Server);e!=nil{return Candidate{},ErrJSON}
   return Candidate{u.Scheme,raw},nil
 }

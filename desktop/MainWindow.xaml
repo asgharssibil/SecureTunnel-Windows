@@ -41,7 +41,7 @@
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
           <StackPanel TextBlock.Foreground="#E4EDF4">
             <TextBlock Text="Saved profiles" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock Text="Encrypted for your Windows user. Paste server links, WireGuard or AmneziaWG, or restricted sing-box JSON. Endpoint domains use HTTPS DNS." TextWrapping="Wrap" Margin="0,6,0,14"/>
+            <TextBlock Text="Encrypted for your Windows user. Paste server links, WireGuard or AmneziaWG, or Hiddify / sing-box JSON with supported outbounds. Endpoint domains use HTTPS DNS." TextWrapping="Wrap" Margin="0,6,0,14"/>
           </StackPanel>
           <WrapPanel Grid.Row="1">
             <Button x:Name="PasteProfile" Content="Paste profile" Click="ManualImportClick"/>
@@ -73,7 +73,7 @@
        <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#1A2632">
         <StackPanel Background="#1A2632" Margin="22" TextBlock.Foreground="#E4EDF4">
           <TextBlock Text="Create an isolated virtual machine" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
-          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM and, with the box below ticked, installs Windows in it by itself. You need a Windows 10 or 11 ISO (a free download from Microsoft; Windows cannot be included in this app). Requires Windows Pro/Enterprise/Education with Hyper-V turned on. Windows asks for administrator permission once (this window itself stays unelevated). Select automatic setup for VM only. Use Workspace for daily work."/>
+          <TextBlock TextWrapping="Wrap" Margin="0,0,0,10" Text="Creates a Hyper-V VM and, with the box below ticked, installs Windows in it by itself. You need a Windows 11 x64 ISO (a free download from Microsoft; Windows cannot be included in this app). Requires Windows Pro/Enterprise/Education with Hyper-V turned on. Windows asks for administrator permission once (this window itself stays unelevated). Select automatic setup for VM only. Use Workspace for daily work."/>
           <DockPanel Margin="0,0,0,10">
             <Button Content="Check again" DockPanel.Dock="Right" Click="VmRefreshClick" Margin="8,0,0,0"/>
             <TextBlock x:Name="VmHyperV" Text="Hyper-V: checking..." TextWrapping="Wrap" VerticalAlignment="Center"/>
