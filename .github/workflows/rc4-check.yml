@@ -2,6 +2,7 @@ name: Independent Windows 11 direct VPN and host baseline validation
 on:
   push:
     branches: ['codex/rc4-exitlab-20261227']
+    paths: ['scripts/real-win11.ps1']
 permissions:
   contents: read
   actions: read

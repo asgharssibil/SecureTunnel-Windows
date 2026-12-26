@@ -1,0 +1,91 @@
+name: Verify and preserve the original RC4 Windows x64 downloads
+on:
+  push:
+    branches: ['codex/rc4-exitlab-20261227']
+    paths: ['.github/workflows/rc4-files.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-development
+          path: bundle
+          github-token: ${{ github.token }}
+          run-id: 52013505722
+      - name: Validate downloaded EXE, original ZIP, manifest, x64 payload and SHA256
+        shell: python
+        run: |
+          import hashlib, zipfile, struct, json, pathlib
+          P=pathlib.Path
+          def digest(raw):
+              return hashlib.sha256(raw).hexdigest()
+          def read(name):
+              raw=P(name).read_bytes()
+              if digest(raw)!=P(name+'.sha256').read_text(encoding="utf-8-sig").strip().lower():
+                  raise ValueError('Sidecar mismatch')
+              return raw
+          exe=read("setup/SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe")
+          if digest(exe)!='92c606f9ceaf697f789e36eacadacdac2d58435018d3709a6969694bee027727':
+              raise ValueError('Not the installer tested')
+          name='bundle/SecureTunnel-Windows-x64-development.zip'
+          bundle=read(name)
+          with zipfile.ZipFile(name) as z:
+              m=json.loads(z.read('manifest.json').decode('utf-8-sig'))
+              if m['sourceCommit']!='e70e8eebbef68cb7d529b51d763e27da6ba683c8' or m['arch']!='x64':
+                  raise ValueError('Version mismatch')
+              if sorted(i.filename for i in z.infolist() if not i.is_dir())!=sorted(['manifest.json']+[f['path'] for f in m['files']]):
+                  raise ValueError('Payload list mismatch')
+              for item in m['files']:
+                  v=z.read(item['path'])
+                  if digest(v)!=item['sha256']:
+                      raise ValueError('Corrupt bundle member')
+                  if item['path'].lower().endswith('.exe'):
+                      offset=struct.unpack_from('<I',v,60)[0]
+                      if v[:2]!=b'MZ' or v[offset:offset+6]!=b'PE\x00\x00\x64\x86':
+                          raise ValueError('Not AMD64')
+              print('Verified bundle files:',len(m['files']))
+              desktop=z.read('SecureTunnel.Desktop.exe')
+          files={'SecureTunnel-0.4.0-RC4-Windows-x64-Setup.exe':exe,'SecureTunnel-0.4.0-RC4-Windows-x64-Bundle.zip':bundle,'SecureTunnel.Desktop-RC4.exe':desktop}
+          for n,v in files.items():
+              P(n).write_bytes(v)
+          lines=''.join(digest(v)+'  '+n+'\n' for n,v in files.items())
+          P('SecureTunnel-0.4.0-RC4.sha256').write_text(lines)
+          print(lines)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SecureTunnel-RC4-Windows-x64-Installer
+          path: |
+            SecureTunnel-0.4.0-RC4-Windows-x64-Setup.exe
+            SecureTunnel-0.4.0-RC4.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SecureTunnel-RC4-Windows-x64-Full-Bundle
+          path: |
+            SecureTunnel-0.4.0-RC4-Windows-x64-Bundle.zip
+            SecureTunnel-0.4.0-RC4.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SecureTunnel-RC4-Windows-x64-Desktop-Only-requires-bundle
+          path: |
+            SecureTunnel.Desktop-RC4.exe
+            SecureTunnel-0.4.0-RC4.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
