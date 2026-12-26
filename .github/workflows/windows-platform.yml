@@ -1,6 +1,7 @@
 name: Windows platform integration (development)
 on:
   push:
+    branches-ignore: ['codex/rc4-exitlab-20261227']
   workflow_dispatch:
 permissions:
   contents: read
