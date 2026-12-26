@@ -43,7 +43,7 @@
             <TextBlock Text="Encrypted for your Windows user. Paste server links, WireGuard or AmneziaWG, or restricted sing-box JSON. Endpoint domains use HTTPS DNS." TextWrapping="Wrap" Margin="0,6,0,14"/>
           </StackPanel>
           <WrapPanel Grid.Row="1">
-            <Button Content="Paste profile" Click="ManualImportClick"/>
+            <Button x:Name="PasteProfile" Content="Paste profile" Click="ManualImportClick"/>
             <Button Content="Import clipboard" Click="ClipboardClick"/>
             <Button Content="Import file" Click="FileClick"/>
             <Button Content="Fetch HTTPS subscription" Click="FetchClick"/>

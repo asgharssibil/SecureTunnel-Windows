@@ -1,6 +1,8 @@
 package main
 import(
  "context"
+ "crypto/tls"
+ "crypto/x509"
  "crypto/rand"
  "encoding/hex"
  "fmt"
@@ -20,7 +22,11 @@ import(
 var gatewaySHA string
 func exitIP(ctx context.Context,proxy *url.URL)string{
  tr:=&http.Transport{DisableKeepAlives:true}
- if proxy!=nil{tr.Proxy=http.ProxyURL(proxy)}
+ if proxy!=nil{tr.Proxy=http.ProxyURL(proxy)}else if len(os.Args)==2&&os.Args[1]=="guest-exit"{
+  data,e:=io.ReadAll(io.LimitReader(os.Stdin,2<<20));if e!=nil{return ""}
+  pool:=x509.NewCertPool();if !pool.AppendCertsFromPEM(data){return ""}
+  tr.TLSClientConfig=&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12}
+ }
  defer tr.CloseIdleConnections()
  c:=http.Client{Transport:tr,Timeout:7*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  req,e:=http.NewRequestWithContext(ctx,"GET","https://1.1.1.1/cdn-cgi/trace",nil);if e!=nil{return ""}

@@ -571,7 +571,7 @@ try {
                         Set-ItemProperty $win LastLoggedOnUser '.\Workspace'
                         Set-ItemProperty $win LastLoggedOnSAMUser '.\Workspace'
                         Set-ItemProperty $win LastLoggedOnUserSID $u.SID.Value
-                        New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name agent -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue|Out-Null
+
                     }
                     $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
                     $null=New-Item $saved -ItemType Directory -Force

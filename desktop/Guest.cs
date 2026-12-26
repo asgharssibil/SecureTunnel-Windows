@@ -44,11 +44,15 @@ public partial class MainWindow
             var psi=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")){
                 UseShellExecute=true,Verb="runas",WorkingDirectory=AppContext.BaseDirectory,WindowStyle=ProcessWindowStyle.Hidden};
             foreach(var a in new[]{"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File",Path.Combine(AppContext.BaseDirectory,"tools","vm-isolation","Connect-Guest.ps1"),"-VMName",name,"-ProfileId",p.Id,"-Channel",channel})psi.ArgumentList.Add(a);
+            if(new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent()).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator)){
+                psi.Verb="";psi.UseShellExecute=false;psi.CreateNoWindow=true;
+            }
             using var worker=Process.Start(psi)??throw new IOException();
-            using var input=new StreamReader(pipe,Encoding.UTF8);
+
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
             await pipe.WaitForConnectionAsync(timeout.Token);
+            using var input=new StreamReader(pipe,Encoding.UTF8);
             while(true){
                 timeout.CancelAfter(TimeSpan.FromSeconds(150));
                 var line=await input.ReadLineAsync(timeout.Token);

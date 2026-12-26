@@ -33,6 +33,8 @@ func StartVMGateway(ctx context.Context,path,digest,config string)(<-chan error,
  if e:=VerifyBinary(path,digest);e!=nil{return nil,nil,e}
  c:=exec.CommandContext(ctx,path,"run","-c","stdin")
  c.Dir=filepath.Dir(path)
+ c.Env=[]string{}
+ for _,k:=range []string{"SystemRoot","WINDIR","SystemDrive","TEMP","TMP"}{if v,ok:=os.LookupEnv(k);ok{c.Env=append(c.Env,k+"="+v)}}
  closeJob,e:=startContained(c,config);if e!=nil{return nil,nil,e}
  done:=make(chan error,1)
  go func(){done<-c.Wait();closeJob()}()

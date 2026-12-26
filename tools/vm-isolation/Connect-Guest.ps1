@@ -101,13 +101,20 @@ try {
         throw 'No tunnel'
     }|Out-Null
     $phase='guest-HTTPS'
-    $visible=Invoke-Command -Session $session -ArgumentList $dir -ScriptBlock {
-        param($dir)
+    # Share public roots only for this process. No changes to guest trust stores.
+    $bundle=(Get-ChildItem Cert:\LocalMachine\Root|ForEach-Object{
+        '-----BEGIN CERTIFICATE-----'
+        [Convert]::ToBase64String($_.RawData,[Base64FormattingOptions]::InsertLineBreaks)
+        '-----END CERTIFICATE-----'
+    }) -join [char]10
+    $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle -ScriptBlock {
+        param($dir,$roots)
         $v=[Diagnostics.ProcessStartInfo]::new()
-        $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='exit-ip';$v.UseShellExecute=$false
+        $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
         $v.RedirectStandardOutput=$true;$v.CreateNoWindow=$true
         for($i=0;$i -lt 3;$i++){
             $c=[Diagnostics.Process]::Start($v)
+            $c.StandardInput.Write($roots);$c.StandardInput.Close()
             if($c.WaitForExit(10000) -and $c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
             Start-Sleep 1
         }
