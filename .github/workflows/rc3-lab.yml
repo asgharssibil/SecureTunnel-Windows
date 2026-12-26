@@ -25,14 +25,14 @@ jobs:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 51959287628
+          run-id: 51963266221
       - name: Fetch peer fixture for disposable guests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: isolated-test-peer
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 51959287628
+          run-id: 51963266221
       - name: Check Windows installation, GUI, data plane and failure handling
         shell: powershell
         run: |

@@ -8,7 +8,7 @@ $work=Join-Path $env:RUNNER_TEMP "guard-work-$tag"
 New-Item -ItemType Directory -Path $work|Out-Null
 $setup=(Resolve-Path .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Path
 $expected=(Get-Content ($setup+'.sha256') -Raw).Trim()
-if($expected -ne 'ee7023fd1e385915ad1311feb3f02bf54aa7cf9037f6b7e81e47a3069a82097e'){throw 'Pinned build mismatch'}
+if($expected -ne '1f8b36ef8a3c23b93fc06e08aeeddd2cf447169bf2f410931a70a14ea70b0826'){throw 'Pinned build mismatch'}
 if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Original build checksum mismatch' }
 $windowsPS="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $vmScript=Join-Path $root 'tools\vm-isolation\New-AgentVM.ps1'
