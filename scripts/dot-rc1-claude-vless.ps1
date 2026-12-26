@@ -246,12 +246,16 @@ try {
     }
     Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
     $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
-    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
+    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','90','-Force')
     try{
         $vmrun=Start-Process $windowsPS -ArgumentList $args -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
         $out=@(Get-Content -LiteralPath $log)
         $out|Where-Object{$_ -match 'Windows edition that will be installed:|Windows installs by itself|Waiting for the installation|is installed and running|The installation did not report completion|^ERROR:'}|ForEach-Object{Write-Host $_}
-        if($vmrun.ExitCode -ne 0){throw "Shipped unattended install failed, exit=$($vmrun.ExitCode)"}
+        if($vmrun.ExitCode -ne 0){
+            $diagnostic=Get-VM -Name $agent -ErrorAction SilentlyContinue
+            if($diagnostic){Write-Output ("Guest diagnostic (redacted): state={0}; heartbeat={1}; uptimeMinutes={2:N1}" -f $diagnostic.State,$diagnostic.Heartbeat,$diagnostic.Uptime.TotalMinutes)}
+            throw "Shipped unattended install failed, exit=$($vmrun.ExitCode)"
+        }
         $guestPassword=($out|Where-Object{$_ -match '^\s*[A-Za-z0-9]{20}\s*$'}|Select-Object -Last 1).Trim()
         if(!$guestPassword){throw 'Guest password not found in private temporary output'}
     }finally{
