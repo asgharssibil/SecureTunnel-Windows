@@ -69,14 +69,22 @@ function Stop-PrivateProxy {
     }
 }
 function Open-Guest {
-    $limit=(Get-Date).AddMinutes(4)
+    $id=(Get-VM -Name $agent).Id
+    $limit=(Get-Date).AddMinutes(12)
     do{
-        try{
-            $script:session=New-PSSession -VMName $agent -Credential $cred -ErrorAction Stop
-            return
-        } catch { Start-Sleep -Seconds 5 }
+        $vm=Get-VM -Id $id
+        if($vm.State -eq 'Running' -and "$($vm.Heartbeat)" -like 'Ok*'){
+            try{
+                $script:session=New-PSSession -VMId $id -Credential $cred -ErrorAction Stop
+                Write-Output 'PASS guest PowerShell Direct via immutable VM ID'
+                return
+            } catch {
+                Write-Output ("Guest session diagnostic: state={0}; heartbeat={1}; uptimeSeconds={2:N0}; errorCategory={3}; HRESULT=0x{4:X8}" -f $vm.State,$vm.Heartbeat,$vm.Uptime.TotalSeconds,$_.CategoryInfo.Category,$_.Exception.HResult)
+            }
+        }else{Write-Output ("Guest boot diagnostic: state={0}; heartbeat={1}; uptimeSeconds={2:N0}" -f $vm.State,$vm.Heartbeat,$vm.Uptime.TotalSeconds)}
+        Start-Sleep -Seconds 10
     }while((Get-Date) -lt $limit)
-    throw 'PowerShell Direct guest session unavailable'
+    throw 'PowerShell Direct guest session unavailable after 12 minutes'
 }
 function Guest-Test([string]$phase,[bool]$up,[int]$count=4) {
     $pass=0
@@ -256,7 +264,11 @@ try {
             if($diagnostic){Write-Output ("Guest diagnostic (redacted): state={0}; heartbeat={1}; uptimeMinutes={2:N1}" -f $diagnostic.State,$diagnostic.Heartbeat,$diagnostic.Uptime.TotalMinutes)}
             throw "Shipped unattended install failed, exit=$($vmrun.ExitCode)"
         }
-        $guestPassword=($out|Where-Object{$_ -match '^\s*[A-Za-z0-9]{20}\s*$'}|Select-Object -Last 1).Trim()
+        $passwordLines=@($out | Where-Object{$_ -match '^\s*[A-Za-z0-9]{20}\s*$'})
+        if($passwordLines.Count -ne 1){throw 'Expected exactly one generated password line (redacted)'}
+        $guestPassword=($passwordLines[0]).Trim()
+        $passwordLines=$null
+        Write-Output 'PASS one generated local guest password extracted privately'
         if(!$guestPassword){throw 'Guest password not found in private temporary output'}
     }finally{
         $out=$null
