@@ -1,4 +1,4 @@
-name: VM only - GUI and isolated guest data
+name: GUI and Hyper-V data checks
 on:
   push:
     branches:
@@ -11,6 +11,12 @@ permissions:
   actions: read
 jobs:
   windows-lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: ['10','11']
+    env:
+      GUEST_RELEASE: ${{ matrix.windows }}
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -23,8 +29,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for($i=0;$i -lt 55;$i++){
-            $build = gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/51927815349 | ConvertFrom-Json
-            if($build.head_sha -ne '7223c65550a6281ec1329cb7c8e6a0279c825735'){throw 'Unexpected revision'}
+            $build = gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/51929400242 | ConvertFrom-Json
+            if($build.head_sha -ne '65d4d95857fc699f5fa3cdc2880aec341c0dd5ce'){throw 'Unexpected revision'}
             if($build.status -eq 'completed'){break}
             Start-Sleep 20
           }
@@ -37,10 +43,18 @@ jobs:
         with:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           repository: asgharssibil/SecureTunnel-Windows
-          run-id: 51927815349
+          run-id: 51929400242
           github-token: ${{ github.token }}
           path: dot-setup
-      - name: Exercise WFP failure and recovery in a disposable Windows 11 guest
+      - name: Fetch peer fixture for disposable guests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51929400242
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Check Windows installation, GUI, data plane and failure handling
         shell: powershell
         run: |
           # Run in the same Windows PowerShell edition used by the shipped VM script.

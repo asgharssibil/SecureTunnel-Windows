@@ -1,10 +1,18 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using SecureTunnel.Desktop;
 class Program {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr handle,uint command);
+ [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle,out uint pid);
+ [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle,uint msg,IntPtr wp,IntPtr lp);
  [STAThread] static int Main(string[] args){
-  if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")return 2;
+  if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||args.Length!=4)return 2;
+  bool host=args[3]=="Windows";
+  if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1")return 2;
   Application.ResourceAssembly=typeof(MainWindow).Assembly;
   var app=new Application();
   var w=new MainWindow();
@@ -20,32 +28,53 @@ class Program {
     await Until(()=>Find<TextBlock>("ProfilesStatus").Text.StartsWith("Saved profiles"));
     stage="import";
     Find<TabControl>("Sections").SelectedIndex=1;
-    var server=Console.ReadLine();
-    w.Dispatcher.BeginInvoke(new Action(()=>{
+    var server=Console.In.ReadToEnd().Trim();
+    var profiles=Find<ComboBox>("ConnectionProfile");
+    var old=profiles.Items.Cast<ProfileItem>().Select(p=>p.Id).ToHashSet();
+    _=w.Dispatcher.BeginInvoke(new Action(()=>{
      var dialog=app.Windows.OfType<Window>().Single(x=>x.Title=="Import profile");
      var controls=((DockPanel)dialog.Content).Children;
      controls.OfType<TextBox>().Single().Text=server;
      Click(controls.OfType<Button>().Single());
     }));
     Click(Find<Button>("PasteProfile"));
-    var profiles=Find<ComboBox>("ConnectionProfile");
-    await Until(()=>profiles.Items.Count>0);
-    profiles.SelectedIndex=profiles.Items.Count-1;
+    await Until(()=>profiles.Items.Count>old.Count);
+    var added=profiles.Items.Cast<ProfileItem>().Single(p=>!old.Contains(p.Id));
+    profiles.SelectedItem=added;
     Find<TabControl>("Sections").SelectedIndex=0;
     Find<TextBox>("VmName").Text=args[0];
-    Find<ComboBox>("Scope").SelectedIndex=0;
+    Find<ComboBox>("Scope").SelectedIndex=host?1:0;
     await Until(()=>Find<Button>("ConnectButton").IsEnabled);
-    Console.WriteLine("PASS WPF window imported profile and enabled VM only");
+    Console.WriteLine("PASS WPF imported "+added.Protocol+" and enabled "+args[3]);
     stage="connect";
+    if(host){
+     var owner=new WindowInteropHelper(w).Handle;
+     _=Task.Run(async ()=>{
+      for(int n=0;n<100;n++){
+       await Task.Delay(100);
+       var confirm=FindWindow("#32770","Native VPN preview");
+       if(confirm==IntPtr.Zero||GetWindow(confirm,4)!=owner)continue;
+       GetWindowThreadProcessId(confirm,out var pid);
+       if(pid==Environment.ProcessId){PostMessage(confirm,0x111,(IntPtr)6,IntPtr.Zero);return;}
+      }
+     });
+    }
     Click(Find<Button>("ConnectButton"));
-    var status=Find<TextBlock>("GuestState");
-    await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable"),190);
-    if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}
-    Console.WriteLine("PASS installed WPF guest connection");
+    var status=Find<TextBlock>(host?"ConnectionState":"GuestState");
+    if(host){
+     await Until(()=>status.Text.Contains("Tunnel route ready")||status.Text.Contains("stopped")||status.Text.Contains("Error"),75);
+     if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
+    }else{
+     await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out"),190);
+     if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}
+    }
+    Console.WriteLine("PASS installed WPF "+args[3]+" connection");
     File.WriteAllText(args[1],"ready");
     stage="stop";
     await Until(()=>File.Exists(args[2]),350);
+    if(host)Console.WriteLine("Windows HTTPS checked = "+Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"));
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
+    if(host)await Until(()=>status.Text.Contains("Disconnected"),30);
     await Task.Delay(3000);app.Shutdown(0);
    }catch(Exception e){Console.WriteLine("FAIL WPF "+stage+" "+e.GetType().Name);app.Shutdown(2);}
   };
