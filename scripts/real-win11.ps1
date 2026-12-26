@@ -162,6 +162,44 @@ try {
         [pscustomobject]@{Resolver=$witness;UDP=$udp.Count;V4=[string]$v4;V6=[string]$v6;Second=[string]$ip2;DNS=$dns}
     }
     $directResolvers=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+    # A STUN binding reply is correlated to a fresh random transaction.
+    # No addresses or response payloads are printed to the build log.
+    $udpWitness={
+        $udp=[Net.Sockets.UdpClient]::new()
+        try{
+            $server=Resolve-DnsName 'stun.l.google.com.' -DnsOnly -QuickTimeout -Type A -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1 -ExpandProperty IPAddress
+            if(!$server){return 'missing'}
+            $udp.Connect([ipaddress]$server,19302)
+            $udp.Client.ReceiveTimeout=4500
+            $packet=New-Object byte[] 20
+            $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+            try{$rng.GetBytes($packet)}finally{$rng.Dispose()}
+            [byte[]]$header=0,1,0,0,33,18,164,66
+            $header.CopyTo($packet,0)
+            $null=$udp.Send($packet,$packet.Length)
+            $from=[Net.IPEndPoint]::new([ipaddress]::Any,0)
+            $reply=$udp.Receive([ref]$from)
+            if($reply.Length -lt 32 -or $reply[0] -ne 1 -or $reply[1] -ne 1){return 'invalid'}
+            for($i=4;$i -lt 20;$i++){if($reply[$i] -ne $packet[$i]){return 'invalid'}}
+            for($pos=20;$pos+4 -le $reply.Length;){
+                $type=256*$reply[$pos]+$reply[$pos+1]
+                $size=256*$reply[$pos+2]+$reply[$pos+3]
+                if($pos+4+$size -gt $reply.Length){return 'invalid'}
+                if($type -eq 32 -and $size -eq 8 -and $reply[$pos+5] -eq 1){
+                    $octets=foreach($i in 0..3){$reply[$pos+8+$i] -bxor $header[4+$i]}
+                    return ($octets -join '.')
+                }
+                $pos+=4+4*[int][math]::Ceiling($size/4)
+            }
+            return 'invalid'
+        }catch{return 'unavailable'}finally{$udp.Dispose()}
+    }
+    function Measure-UDP($phase){
+        $address=Invoke-Command -Session $session -ScriptBlock $udpWitness
+        if($address -eq $hostExit){Write-Output "FAIL $phase UDP host address";$script:failures++}
+        elseif($address -match '^\d{1,3}(\.\d{1,3}){3}$'){Write-Output "PASS $phase external UDP4 STUN reply differs from host HTTPS exit"}
+        else{Write-Output "LIMIT $phase external UDP4 witness unavailable"}
+    }
     function Observe([string]$phase,[bool]$up,[int]$count=2){
         $script:badCount=0
         for($i=0;$i -lt $count;$i++){
@@ -228,6 +266,7 @@ try {
     Stop-GUI
     Connect-Real
     Observe 'connected' $true 3
+    Measure-UDP 'VM only'
     # Check encrypted storage on disposable host without printing the profile.
     $vault=Join-Path $credRoot 'profiles.dpapi'
     if(!(Test-Path $vault)){Write-Output 'FAIL encrypted vault missing';$failures++}
@@ -377,12 +416,18 @@ try {
                     }
 
         Observe 'Windows external Reality via test TCP forward' $true 2
+        Measure-UDP 'Whole Windows'
         $result=Invoke-Command -Session $session -ScriptBlock {
             Set-Content $stop 'stop'
             if(!$client.WaitForExit(75000)){$client.Kill();throw 'Windows UI timeout'}
             $client.StandardOutput.ReadToEnd()
         }
-        if($result -match 'checked = True'){Write-Output 'PASS external Windows HTTPS display'}else{Write-Output 'FAIL external Windows HTTPS display';$failures++}
+        if($result -match 'checked = True'){Write-Output 'PASS external Windows HTTPS display'}else{
+            foreach($code in 'adapter','roots','route','transport','timeout','certificate','body','http','probe'){
+                if($result -match "unverified . $code "){Write-Output "FAIL external HTTPS stage $code"}
+            }
+            Write-Output 'FAIL external Windows HTTPS display';$failures++
+        }
     }finally{
         & netsh interface portproxy delete v4tov4 listenaddress=10.77.0.1 listenport=18992 |Out-Null
     }

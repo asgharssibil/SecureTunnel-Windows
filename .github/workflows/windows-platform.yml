@@ -35,6 +35,11 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
+      - name: Validate trace certificate chain using both Windows and embedded trust
+        shell: pwsh
+        run: |
+          $env:ST_TRACE_HANDSHAKE='1'
+          go test -count=1 -v -run '^TestTraceTrust$' ./cmd/stprofiles
       - name: Build WPF desktop and user profile helper
         shell: pwsh
         run: |

@@ -1,6 +1,10 @@
 # CI build candidate only. No installation, privilege elevation or global policy.
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
+$env:ST_TRACE_HANDSHAKE='1'
+go test -count=1 -v -run '^TestTraceTrust$' ./cmd/stprofiles
+if ($LASTEXITCODE) {throw 'Cannot validate current trace chain with bundled roots'}
+Remove-Item Env:ST_TRACE_HANDSHAKE
 $out = Join-Path $root 'bundle-dev'
 if (Test-Path $out) { throw 'Refusing to overwrite development bundle' }
 New-Item -ItemType Directory -Path $out | Out-Null
