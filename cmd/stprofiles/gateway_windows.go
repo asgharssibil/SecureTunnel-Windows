@@ -16,12 +16,27 @@ import(
  "strings"
  "time"
  "securetunnel/windows/internal/engine"
+ "securetunnel/windows/internal/network"
  "securetunnel/windows/internal/session"
  "securetunnel/windows/internal/vault"
 )
 var gatewaySHA string
 func exitIP(ctx context.Context,proxy *url.URL)string{
  tr:=&http.Transport{DisableKeepAlives:true}
+ if proxy==nil&&len(os.Args)==3&&os.Args[1]=="host-exit"{
+  name:=map[string]string{"WireGuard":"SecureTunnelWG","AmneziaWG":"SecureTunnelAWG","sing-box":"SecureTunnelProxy"}[os.Args[2]]
+  nic,e:=net.InterfaceByName(name);if e!=nil||name==""{return ""}
+  values,e:=nic.Addrs();if e!=nil{return ""}
+  for _,v:=range values{
+   pr,e:=netip.ParsePrefix(v.String());if e!=nil||!pr.Addr().Is4(){continue}
+   src:=pr.Addr()
+   binding,e:=network.NewInterfaceBinding(uint32(nic.Index),src)
+   if e!=nil||binding.Verify(ctx,netip.MustParseAddr("1.1.1.1"))!=nil{return ""}
+   d:=net.Dialer{LocalAddr:&net.TCPAddr{IP:net.IP(src.AsSlice())},ControlContext:binding.Control}
+   tr.DialContext=d.DialContext;break
+  }
+  if tr.DialContext==nil{return ""}
+ }
  if proxy!=nil{tr.Proxy=http.ProxyURL(proxy)}else if len(os.Args)==2&&os.Args[1]=="guest-exit"{
   data,e:=io.ReadAll(io.LimitReader(os.Stdin,2<<20));if e!=nil{return ""}
   pool:=x509.NewCertPool();if !pool.AppendCertsFromPEM(data){return ""}
@@ -62,7 +77,7 @@ func gateway(id string)int{
   if _,e=fmt.Fprintln(os.Stdout,secret+" "+ip);e!=nil{return 22}
   for{
    select{case <-ctx.Done():return 0;case <-done:return 23;case <-time.After(15*time.Second):}
-   if exitIP(ctx,proxy)==""{return 24}
+   if exitIP(ctx,proxy)!=ip{return 24}
   }
  }
  return 25

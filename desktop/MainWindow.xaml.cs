@@ -54,8 +54,8 @@ public partial class MainWindow : Window
         if(Scope.SelectedIndex==0&&serviceState=="Disconnected"){await ConnectGuest(p);return;}
         if(Scope.SelectedIndex!=1||guestCancel!=null)return;
         if(routePreview){
-            string extra=p.Protocol=="WireGuard"?"Requires the official WireGuard 1.1.1 x64 client installed separately.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
-            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. The service checks adapter routes only. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            string extra=p.Protocol=="WireGuard"?"Requires the signed WireGuard client available in setup.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
+            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. IP verification uses 1.1.1.1. Native routes follow AllowedIPs, including any split routes. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
             if(busy||serviceBusy||!routePreview)return;
         }
         pendingInfo=null;
@@ -89,6 +89,8 @@ public partial class MainWindow : Window
             labAvailable=reply.LabMode;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
+            if(reply.State=="Connected")CheckHostExit(reply.Engine,reply.Generation);
+            else {hostEpoch=null;HostExit.Text="";}
             // The development/scoped host may report a route connection but
             // it must never be shown as a protected user VPN.
             ConnectionState.Text=reply.CanConnect?reply.State:reply.State=="Disconnected"?"Disconnected — service available":"Development state: "+reply.State;
@@ -100,13 +102,13 @@ public partial class MainWindow : Window
                     "Guarded"=>"Tunnel stopped",
                     _=>reply.State
                 });
-                ProtectionState.Text=globalGuard?(reply.State=="Guarded"?"System filters held. Disconnect restores direct access.":reply.State=="Connected"?"System filters enabled. Internet and leak checks unverified.":reply.State=="Disconnected"?"System filters off. Select a numeric proxy profile.":"System filter status unknown."):"Service-only guard. No system kill switch or internet verification.";
+                ProtectionState.Text=globalGuard?(reply.State=="Guarded"?"System filters held. Disconnect restores direct access.":reply.State=="Connected"?"System filters enabled. Internet and leak checks unverified.":reply.State=="Disconnected"?"System filters off. Select a proxy profile.":"System filter status unknown."):"Service-only guard. System-wide kill switch off.";
                 CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"WireGuard requires the bundled signed client.";
                 return;
             }
             CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"To test connections, select Native VPN preview during setup.";
         }catch{
-            canConnect=false;labAvailable=false;routePreview=false;serviceBusy=false;serviceState="Unknown";EngineState.Text="Engine: unknown";
+            canConnect=false;labAvailable=false;routePreview=false;serviceBusy=false;serviceState="Unknown";hostEpoch=null;HostExit.Text="";EngineState.Text="Engine: unknown";
             ConnectionState.Text="Service status unknown";ProtectionState.Text="Protection: unknown";CommandState.Text="Service unavailable.";
         }finally{busy=false;UpdateControls();}
     }

@@ -115,7 +115,16 @@ jobs:
           if ($LASTEXITCODE) {throw 'Private gateway peer tests failed'}
           go build -mod=mod -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
           if ($LASTEXITCODE -ne 0) { throw 'switch engine build failed' }
+          Copy-Item ../native/guest/fixture.go.in fixture.go
+          go build -mod=readonly -trimpath -o ../fixture.exe fixture.go
+          if ($LASTEXITCODE) {throw 'Fixture build failed'}
           Pop-Location
+      - name: Upload disposable fixed-destination test peer separately
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-test-peer
+          path: fixture.exe
+          retention-days: 3
       - name: Install official signed WireGuard 1.1.1 on ephemeral runner
         shell: pwsh
         run: |

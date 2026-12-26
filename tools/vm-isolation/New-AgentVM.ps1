@@ -177,6 +177,8 @@ function Get-WindowsImageChoice([string]$Iso, [int]$Requested) {
         $mounted = $true
         $drive = (Get-DiskImage -ImagePath $Iso | Get-Volume).DriveLetter
         if (-not $drive) { throw 'The ISO mounted without a drive letter.' }
+        $signature=Get-AuthenticodeSignature -LiteralPath "$($drive):\setup.exe"
+        if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft'){throw 'Windows setup publisher not verified.'}
         $sources = "$($drive):\sources"
         $image = Join-Path $sources 'install.wim'
         if (-not (Test-Path -LiteralPath $image -PathType Leaf)) { $image = Join-Path $sources 'install.esd' }

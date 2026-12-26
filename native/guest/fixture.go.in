@@ -1,0 +1,54 @@
+// Built only for disposable CI. Exposes fixed HTTPS, DNS and test echo services.
+package main
+import (
+ "bufio"
+ "crypto/ecdh"
+ "crypto/rand"
+ "encoding/base64"
+ "encoding/hex"
+ "fmt"
+ "io"
+ "net"
+ "net/netip"
+ "os"
+ "time"
+ "github.com/amnezia-vpn/amneziawg-go/v3/conn"
+ "github.com/amnezia-vpn/amneziawg-go/v3/device"
+ "github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
+)
+func check(err error){if err!=nil{os.Exit(1)}}
+func serve(c net.Conn,dest string){
+ defer c.Close()
+ c.SetDeadline(time.Now().Add(25*time.Second))
+ if dest==""{io.Copy(c,c);return}
+ upstream,e:=net.DialTimeout("tcp4",dest,6*time.Second);if e!=nil{return}
+ defer upstream.Close()
+ upstream.SetDeadline(time.Now().Add(25*time.Second))
+ go io.Copy(upstream,c);io.Copy(c,upstream)
+}
+func main(){
+ if os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"||len(os.Args)!=2{return}
+ a,e:=ecdh.X25519().GenerateKey(rand.Reader);check(e)
+ b,e:=ecdh.X25519().GenerateKey(rand.Reader);check(e)
+ addrs:=[]netip.Addr{netip.MustParseAddr("1.1.1.1"),netip.MustParseAddr("198.18.11.7"),netip.MustParseAddr("2001:db8:7::1")}
+ tun,stack,e:=netstack.CreateNetTUN(addrs,nil,1280);check(e)
+ dev:=device.NewDevice(tun,conn.NewStdNetBind(),device.NewLogger(device.LogLevelSilent,""))
+ defer dev.Close()
+ options,cfg:="",""
+ if os.Args[1]=="AmneziaWG"{options="jc=3\njmin=50\njmax=100\n";cfg="Jc = 3\nJmin = 50\nJmax = 100\n"}
+ check(dev.IpcSet("private_key="+hex.EncodeToString(a.Bytes())+"\n"+options+"listen_port=18993\npublic_key="+hex.EncodeToString(b.PublicKey().Bytes())+"\nallowed_ip=198.18.6.2/32\nallowed_ip=fd20:44::2/128\n"))
+ check(dev.Up())
+ for _,addr:=range []string{"1.1.1.1:443","1.1.1.1:53","198.18.11.7:18081","[2001:db8:7::1]:18081"}{
+  ap:=netip.MustParseAddrPort(addr)
+  l,e:=stack.ListenTCPAddrPort(ap);check(e)
+  dest:=addr
+  if ap.Port()==18081{
+   dest=""
+   u,e:=stack.ListenUDPAddrPort(ap);check(e)
+   go func(){var b [512]byte;for{n,p,e:=u.ReadFrom(b[:]);if e!=nil{return};u.WriteTo(b[:n],p)}}()
+  }
+  go func(){for{c,e:=l.Accept();if e!=nil{return};go serve(c,dest)}}()
+ }
+ fmt.Printf("[Interface]\nPrivateKey = %s\nAddress = 198.18.6.2/32, fd20:44::2/128\nMTU = 1280\n%s[Peer]\nPublicKey = %s\nEndpoint = 10.77.0.1:18993\nAllowedIPs = 0.0.0.0/0, ::/0\n\n",base64.StdEncoding.EncodeToString(b.Bytes()),cfg,base64.StdEncoding.EncodeToString(a.PublicKey().Bytes()))
+ bufio.NewReader(os.Stdin).ReadByte()
+}

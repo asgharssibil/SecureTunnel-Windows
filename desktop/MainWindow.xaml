@@ -18,6 +18,7 @@
             <TextBlock x:Name="ConnectionState" Text="Service status unknown" FontSize="23" FontWeight="SemiBold" TextAlignment="Center"/>
             <TextBlock x:Name="ProtectionState" Text="Protection: unknown" Foreground="#B4C5D3" Margin="0,8,0,20" TextAlignment="Center"/>
             <TextBlock x:Name="EngineState" Text="Engine: unknown" TextAlignment="Center" Margin="0,0,0,12"/>
+            <TextBlock x:Name="HostExit" Foreground="#63EBD4" TextWrapping="Wrap" Margin="0,0,0,8"/>
             <TextBlock Text="Selected profile" Margin="0,0,0,6"/>
             <ComboBox x:Name="ConnectionProfile" DisplayMemberPath="Label" MinWidth="300" SelectionChanged="ConnectionProfileChanged" Margin="0,0,0,12"/>
             <ComboBox x:Name="Scope" SelectionChanged="ScopeChanged" Margin="0,0,0,8" SelectedIndex="0">
@@ -88,6 +89,7 @@
             <Button Content="Browse..." DockPanel.Dock="Right" Click="VmBrowseClick" Margin="8,0,0,0"/>
             <TextBox x:Name="VmIso" IsReadOnly="True"/>
           </DockPanel>
+          <Button Content="Download Windows 11 Enterprise LTSC evaluation (English)" Click="DownloadEvaluation" HorizontalAlignment="Left"/>
           <Button Content="Get Windows ISO (opens Microsoft's website)" Click="VmGetIsoClick" HorizontalAlignment="Left"/>
           <CheckBox x:Name="VmAuto" IsChecked="True" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (standard Workspace user and separate setup administrator)"/>
           <Button x:Name="VmCreate" Content="Create VM (administrator permission)" Click="VmCreateClick"/>

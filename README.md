@@ -1,29 +1,17 @@
-# SecureTunnel 0.3.0 RC1 for Windows x64
+# SecureTunnel 0.4.0 RC2 for Windows x64
 
-The optional **System-wide kill switch** task installs a Smart WFP policy for numeric sing-box profiles only. Use a disposable VM with a local console and snapshot. Filters can interrupt remote access, DHCP and LAN. This unsigned candidate is not qualified for sensitive traffic. The normal native task still uses a service-only guard. Status-only setup is unchanged.
+Unsigned release candidate for disposable testing. Keep your previous installer and a recovery snapshot. The installer refuses to overwrite an existing preview. To preserve your current setup, evaluate this build on a separate Hyper-V capable machine. Do not rely on this build for sensitive traffic.
 
-Global mode starts disarmed. Connect installs persistent IPv4/IPv6 ALE and inbound/outbound transport blocks with exceptions for the pinned worker endpoint and selected tunnel. Unexpected loss retains blocks. After service restart, an existing policy is returned to block-only. Disconnect deliberately releases direct access. Offline recovery via Installed apps removes the owned filters and checks absence before deleting the journal. Keep the installation files for recovery. No boot-time guarantee, guest forwarding protection, public DNS or leak certification. VM isolation must be tested separately.
+## Setup
 
-## Earlier 0.2.1 scope and instructions
+1. Compare the installer SHA-256 with the build checksum. Install using the Windows account that will manage the service. Interactive setup includes the service. Choose the signed WireGuard client for Windows WireGuard profiles. Hyper-V activation may require a reboot. The optional system-wide filter is for sing-box profiles and can interrupt LAN, DHCP and remote access. Leave it off unless testing at a local console.
+2. In Virtual machine, select a trusted Windows 10 or 11 ISO or download the Microsoft evaluation. Check the image against its publisher's hash. Setup checks the Microsoft executable signature. Use automatic installation and the default AgentLAN switch. Allow one managed VM per switch. Sign in as Workspace. The separate agent administrator is used over PowerShell Direct. Never share setup media, checkpoints or host credentials.
+3. In Profiles, paste a link, single-peer WireGuard or AmneziaWG configuration, or supported sing-box server JSON. Use the subscription control for trusted HTTPS subscriptions. Hiddify exports must use a supported format such as VLESS Reality. Arbitrary routing rules, scripts and unsupported JSON fields are rejected. The vault uses current-user DPAPI. Endpoint names are resolved before connection by HTTPS DNS at 1.1.1.1.
+4. In Connection, choose a profile and scope. VM only uses the running VM named on the VM tab. Approve the host administration prompt. The guest TUN carries applications without system proxy support to an authenticated relay. The Hyper-V port ACL permits only the designated host relay. The relay uses the configured upstream or a private user-space WireGuard or AmneziaWG stack. No VPN adapter is created on the host for this mode. Full IPv4 routes are required for native guest profiles. To carry IPv6 the provider must support it and native profiles need an IPv6 address and route. Wait for the guest HTTPS exit check. Closing the window requests VM disconnection.
+5. Entire Windows changes the Windows routing table. Use dual-stack default routes in AllowedIPs for native profiles. Split routes can leave other traffic outside the tunnel. A successful adapter check alone does not establish internet connectivity. The separate HTTPS check measures IPv4 only. Disconnect explicitly before removal.
 
-# SecureTunnel for Windows • x64 preview 0.2.1
+## Recovery and release criteria
 
-This branch builds a Windows installer for testing. There is **no system-wide kill switch**. The Windows Filtering Platform guard covers the service executable only. Other applications and VM traffic can continue on a physical interface after a failure. The installer is unsigned.
+After a failure, keep the VM isolated. Do not attach a default or external switch. Check the engine, service, guest account and isolation status before reconnecting. The optional persistent Windows filters can remain on after failure. Disconnect releases them. If recovery is required use Installed apps with local console access and keep the installation files until cleanup succeeds.
 
-## Install
-
-1. Use the EXE from the matching Windows build and compare its SHA-256 with the build checksum. Remove a previous preview through Installed apps before installing. Use your own Windows administrator account for setup. The service is enrolled for that account.
-2. Select **Native VPN preview** to install an automatic service with connection controls. Leave it unchecked for the original status-only preview. Enable Hyper-V only if you want to create VMs. It requires a compatible Windows edition and may require a restart.
-3. In **Profiles**, import a supported single-server configuration with a numeric endpoint. Open **Connection**, select the profile, then confirm **Connect**. The app never connects on its own. Disconnect before uninstalling. Closing the window does not stop the tunnel.
-
-The signed WireGuard 1.1.1 x64 client must be installed separately to use WireGuard. Its original MSI is included in the installation directory. The embedded AmneziaWG engine and sing-box run from the bundle. This preview accepts supported IP-based links only. Proxy profiles use 1.1.1.1 over the proxy for DNS. For native profiles, use one peer, at most eight route prefixes and one usable tunnel address per routed family. Preflight rejects unsupported inputs. Use only profiles and endpoints you trust.
-
-**Tunnel route ready** reports local adapter and route checks. It does not confirm a handshake, internet access, DNS privacy or IP protection. Authentication of a remote challenge remains a separate laboratory feature. The optional service uses an executable-scoped guard and protected temporary worker files. After an engine failure choose Disconnect to release the service guard. If cleanup fails, keep the installation and journal for recovery.
-
-## Virtual machines
-
-The **Virtual machine** tab needs Hyper-V and your own Windows ISO. Lab boots with its adapter disconnected. Agent uses an internal switch and permits the configured host proxy port. A working proxy and end-to-end traffic isolation are separate from VM creation. See [the VM testing notes](docs/VM_ISOLATION.md). Automatic guest installation is experimental and disabled by default.
-
-## Checks
-
-The Windows workflows exercise the installed status service, installer overwrite refusal, removal, the opt-in preview with synthetic single-address WireGuard and AmneziaWG routes, and process-scoped WFP behavior. VM tests distinguish actual creation from guest installation. Check the workflow results for skips and failures. The old progress logs describe earlier milestones.
+The guest workflow checks a disposable guest on Windows Server Hyper-V. A fixture on the same host cannot prove a different public exit IP. A stable release requires independent Windows 10 and 11 host tests, external endpoints for each supported protocol, packet captures, DNS and dual-stack comparisons, administrator tampering, network transitions, reboot and sleep tests. Record missing coverage separately from passes.
