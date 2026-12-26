@@ -86,13 +86,17 @@ try {
             dns=@{servers=@(@{type='tcp';tag='protected';server='1.1.1.1';server_port=53;detour='relay'});final='protected'}
             route=@{auto_detect_interface=$true;final='relay';rules=@(@{port=53;action='hijack-dns'})}
         }
+        # Avoid the console writer's UTF-8 preamble. Some PowerShell Direct
+        # sessions have no console. Send the JSON as raw UTF-8 either way.
+        try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
         $pi=[Diagnostics.ProcessStartInfo]::new()
         $pi.FileName="$dir\sing-box.exe";$pi.WorkingDirectory=$dir
         $pi.Arguments='run -c stdin';$pi.CreateNoWindow=$true;$pi.UseShellExecute=$false
         $pi.RedirectStandardInput=$true;$pi.RedirectStandardError=$true
         $global:stWorker=[Diagnostics.Process]::Start($pi)
-        $global:stWorker.StandardInput.Write(($cfg|ConvertTo-Json -Compress -Depth 10))
-        $global:stWorker.StandardInput.Close()
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($cfg|ConvertTo-Json -Compress -Depth 10))
+        $global:stWorker.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+        $global:stWorker.StandardInput.BaseStream.Close()
         for($i=0;$i -lt 35;$i++){
             Start-Sleep -Milliseconds 500
             if($global:stWorker.HasExited){throw 'Guest engine exited'}
@@ -109,12 +113,15 @@ try {
     }) -join [char]10
     $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle -ScriptBlock {
         param($dir,$roots)
+        try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
         $v=[Diagnostics.ProcessStartInfo]::new()
         $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
         $v.RedirectStandardOutput=$true;$v.CreateNoWindow=$true
         for($i=0;$i -lt 3;$i++){
             $c=[Diagnostics.Process]::Start($v)
-            $c.StandardInput.Write($roots);$c.StandardInput.Close()
+            $bytes=[Text.Encoding]::UTF8.GetBytes($roots)
+            $c.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+            $c.StandardInput.BaseStream.Close()
             if($c.WaitForExit(10000) -and $c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
             Start-Sleep 1
         }
@@ -139,7 +146,7 @@ try {
     exit 1
 } finally {
     if($gateway -and !$gateway.HasExited){
-        $gateway.StandardInput.Close()
+        $gateway.StandardInput.BaseStream.Close()
         if(!$gateway.WaitForExit(3000)){$gateway.Kill()}
     }
     if($session){

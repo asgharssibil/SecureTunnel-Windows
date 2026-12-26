@@ -133,6 +133,7 @@ try {
         $s.Start()
         try{
             while($true){
+                if(!$s.Pending()){Start-Sleep -Milliseconds 50;continue}
                 $c=$s.AcceptTcpClient()
                 try{
                     $stream=$c.GetStream();$stream.ReadTimeout=4000
@@ -148,6 +149,7 @@ try {
         try{
             $endpoint=[Net.IPEndPoint]::new([ipaddress]::Any,0)
             while($true){
+                if(!$s.Available){Start-Sleep -Milliseconds 50;continue}
                 $b=$s.Receive([ref]$endpoint)
                 $null=$s.Send($b,$b.Length,$endpoint)
                 Write-Output 'UDP'
@@ -243,7 +245,9 @@ try {
                 }
                 if($scope -eq 'Guest'){
                     $ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
-                    $ui.StandardInput.Write($profile);$ui.StandardInput.Close()
+                    $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
+                    $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+                    $ui.StandardInput.BaseStream.Close()
                     $end=(Get-Date).AddMinutes(4)
                     while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
                     if(!(Test-Path $ready)){throw 'Integrated GUI handshake failed'}
@@ -262,7 +266,9 @@ try {
                         $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
                         $p.EnvironmentVariables['ST_DISPOSABLE_GUEST']='1'
                         $global:client=[Diagnostics.Process]::Start($p)
-                        $client.StandardInput.Write($profile);$client.StandardInput.Close()
+                        $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
+                        $client.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+                        $client.StandardInput.BaseStream.Close()
                         $end=(Get-Date).AddSeconds(140)
                         while(!$client.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
                         if(!(Test-Path $ready)){throw 'Windows client failed'}

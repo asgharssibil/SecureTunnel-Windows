@@ -61,7 +61,9 @@ try {
 
             $helper="$root\SecureTunnel.Profiles.exe"
             $add=Start-Tool $helper 'import' $root
-            $add.StandardInput.Write($profile);$add.StandardInput.Close()
+            $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
+            $add.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+            $add.StandardInput.BaseStream.Close()
             $result=$add.StandardOutput.ReadToEnd()|ConvertFrom-Json
             if($result.added -ne 1){throw 'Failed import'}
             $id=($result.profiles|Where-Object {$_.id -notin $used}|Select-Object -First 1).id
@@ -78,7 +80,7 @@ try {
             Write-Output "FAIL $kind at $($_.InvocationInfo.ScriptLineNumber)"
             $failed+=$kind
         }finally{
-            if($gateway -and !$gateway.HasExited){$gateway.StandardInput.Close();if(!$gateway.WaitForExit(5000)){$gateway.Kill()}}
+            if($gateway -and !$gateway.HasExited){$gateway.StandardInput.BaseStream.Close();if(!$gateway.WaitForExit(5000)){$gateway.Kill()}}
             if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
         }
     }

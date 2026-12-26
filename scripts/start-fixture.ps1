@@ -1,4 +1,6 @@
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable CI only'}
+    # Windows PowerShell may prepend a UTF-8 BOM when it opens redirected stdin.
+    [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
     $key=[guid]::NewGuid().ToString('N')
     $engine=Join-Path $root 'sing-box.exe'
     $fixture=(Resolve-Path .\dot-setup\fixture.exe).Path
@@ -29,8 +31,9 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable CI only'}
         return [Diagnostics.Process]::Start($p)
     }
     $peer=Start-Tool $engine 'run -c stdin' $root
-    $peer.StandardInput.Write(($peerConfig|ConvertTo-Json -Compress -Depth 12))
-    $peer.StandardInput.Close()
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($peerConfig|ConvertTo-Json -Compress -Depth 12))
+    $peer.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    $peer.StandardInput.BaseStream.Close()
 
     function Test-Fixture {
         if(!$peer.HasExited){return}
