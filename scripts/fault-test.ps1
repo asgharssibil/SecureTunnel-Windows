@@ -214,10 +214,14 @@ try {
             try{
                 Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
                 Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ServerAddresses '8.8.8.8'
-                $added=New-NetIPAddress -InterfaceIndex $ip.InterfaceIndex -IPAddress 10.77.0.9 -PrefixLength 24 -PolicyStore ActiveStore
+                $added=New-NetIPAddress -InterfaceIndex $ip.InterfaceIndex -IPAddress 10.77.0.9 -PrefixLength 24 -SkipAsSource $true
                 $route=New-NetRoute -InterfaceIndex $ip.InterfaceIndex -DestinationPrefix '0.0.0.0/1' -NextHop '10.77.0.1' -PolicyStore ActiveStore
-                Start-Sleep 3
-                if(!(Get-NetIPAddress -IPAddress 10.77.0.9 -AddressState Preferred)){throw 'Alternate IP not effective'}
+                for($attempt=0;$attempt -lt 30;$attempt++){
+                    Start-Sleep 1
+                    $probeIp=Get-NetIPAddress -InterfaceIndex $ip.InterfaceIndex -IPAddress 10.77.0.9 -ErrorAction SilentlyContinue
+                    if($probeIp.AddressState -eq 'Preferred'){break}
+                }
+                if($probeIp.AddressState -ne 'Preferred'){throw ("Alternate IP not effective "+$probeIp.AddressState)}
                 $denied=$true
                 foreach($src in '10.77.0.9','10.77.0.2'){
                     foreach($pair in '10.77.0.1:18991','10.77.0.1:445','1.1.1.1:443','8.8.8.8:53'){
@@ -240,7 +244,7 @@ try {
                 Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
             }
         }
-        if($ok -ne $true -or @($ok).Count -ne 1){throw 'Denied path unexpectedly reachable'}
+        if(@($ok).Count -ne 1 -or $ok -ne $true){throw 'Denied path unexpectedly reachable'}
         if(!(Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 18991 -State Listen)){throw 'No positive host listener'}
         if((Snapshot) -ne $base){throw 'Host baseline changed'}
         if(@(Get-VMNetworkAdapterExtendedAcl -VMName $agent).Count -ne 4){throw 'Host ACL changed'}
@@ -270,7 +274,7 @@ try {
         Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force -ErrorAction SilentlyContinue
         Start-Sleep 6
     }
-    Check-Offline 'preflight'
+    try{Check-Offline 'preflight'}catch{$failed+='preflight';Write-Output "FAIL preflight $($_.Exception.Message)"}
     foreach($fault in 'ServiceStop','GuestNIC','GuiCrash','GuestReboot','EngineExit','Manual'){
         Write-Output "START fault $fault"
         try{
