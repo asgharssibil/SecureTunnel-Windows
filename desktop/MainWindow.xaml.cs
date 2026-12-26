@@ -26,9 +26,21 @@ public partial class MainWindow : Window
                 labConsent=MessageBox.Show("Only use this mode in a disposable isolated VM with independent recovery. System-wide VPN protection is NOT verified. Enable experimental controls?","Isolated laboratory mode",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
             }
             VmCheckAsync();
+            if(Environment.GetCommandLineArgs().Contains("--resume-vm")){
+                for(int i=0;i<30&&await Task.Run(HyperVState)!="running";i++)await Task.Delay(2000);
+                if(!IsLoaded)return;
+                VmCheckAsync();
+                VmStatus.Text=HyperVState()=="running"?"Hyper-V resumed. Confirm the Windows 11 ISO and create the VM.":"Hyper-V is still starting. Check virtualization and refresh.";
+            }
             await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start();
         };
-        Closed += (_,_)=>{statusTimer.Stop();guestCancel?.Cancel();};
+        Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged+=AvailabilityChanged;
+        Closed += (_,_)=>{
+            Microsoft.Win32.SystemEvents.PowerModeChanged-=PowerChanged;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged-=AvailabilityChanged;
+            statusTimer.Stop();guestCancel?.Cancel();
+        };
         if(Environment.GetCommandLineArgs().Contains("--resume-vm"))Sections.SelectedIndex=3;
     }
     private void UpdateControls(){
@@ -118,12 +130,19 @@ public partial class MainWindow : Window
         profilesBusy=true;ProfilesStatus.Text="Working…";
         try{
             var reply=await ProfilesClient.RunAsync(operation,input,id);
-            if(reply.Error!=null){ProfilesStatus.Text="Operation rejected. Existing profiles were not intentionally replaced.";return;}
+            if(reply.Error!=null){ProfilesStatus.Text=reply.Error switch{
+                "INVALID_JSON"=>"Invalid JSON. Check syntax, duplicate keys and the outbounds array.",
+                "NO_OUTBOUNDS"=>"No compatible servers. Check VLESS TLS/Reality, Shadowsocks, port, address and transport. Insecure TLS and detours are rejected.",
+                "SUBSCRIPTION_FAILED"=>"Subscription failed. Check HTTPS, access token, redirects and supported server formats.",
+                "IMPORT_TOO_LARGE"=>"Profile exceeds 8 MB.",
+                "IMPORT_REJECTED"=>"Unsupported link or invalid WireGuard / AmneziaWG configuration.",
+                _=>"Profile operation failed. Check access to the encrypted vault."
+            };return;}
             var selected=(ConnectionProfile.SelectedItem as ProfileItem)?.Id;
             var items=reply.Profiles??Array.Empty<ProfileItem>();
             ProfilesList.ItemsSource=items;
             ConnectionProfile.ItemsSource=items;
-            ConnectionProfile.SelectedItem=items.FirstOrDefault(p=>p.Id==selected)??items.FirstOrDefault();
+            ConnectionProfile.SelectedItem=reply.Added>0&&reply.Added<=items.Length?items[^reply.Added]:items.FirstOrDefault(p=>p.Id==selected)??items.FirstOrDefault();
             UpdateControls();
             ProfilesStatus.Text=operation is "import" or "fetch"?$"Added {reply.Added}; unsupported entries skipped: {reply.Skipped}.":$"Saved profiles: {ProfilesList.Items.Count}.";
         }catch{ProfilesStatus.Text="Profile operation failed or helper unavailable.";}
@@ -132,7 +151,7 @@ public partial class MainWindow : Window
     private async void ProfilesRefreshClick(object sender,RoutedEventArgs e)=>await ProfilesAsync("list");
     private async void ClipboardClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;
-        try{if(Clipboard.ContainsText())await ProfilesAsync("import",Clipboard.GetText());else ProfilesStatus.Text="Clipboard has no text.";}
+        try{if(Clipboard.ContainsText())await ImportText(Clipboard.GetText());else ProfilesStatus.Text="Clipboard has no text.";}
         catch{ProfilesStatus.Text="Clipboard unavailable.";}
     }
     private async void FileClick(object sender,RoutedEventArgs e){
@@ -148,7 +167,7 @@ public partial class MainWindow : Window
                 if(result.Length+n>8_000_000)throw new InvalidDataException();
                 result.Append(buffer,0,n);
             }
-            await ProfilesAsync("import",result.ToString());
+            await ImportText(result.ToString());
         }catch{ProfilesStatus.Text="File cannot be imported.";}
     }
     private async void ManualImportClick(object sender,RoutedEventArgs e){
@@ -164,7 +183,10 @@ public partial class MainWindow : Window
         submit.Click+=(_,_)=>dialog.DialogResult=true;
         var accepted=dialog.ShowDialog()==true;
         var raw=accepted?entry.Text:"";entry.Clear();
-        if(accepted&&!string.IsNullOrWhiteSpace(raw)){if(raw.Trim().StartsWith("https://",StringComparison.OrdinalIgnoreCase)){SubscriptionUrl.Password=raw.Trim();FetchClick(sender,e);}else await ProfilesAsync("import",raw);}
+        if(accepted&&!string.IsNullOrWhiteSpace(raw))await ImportText(raw);
+    }
+    private async Task ImportText(string raw){
+        {if(raw.Trim().StartsWith("https://",StringComparison.OrdinalIgnoreCase)){SubscriptionUrl.Password=raw.Trim();FetchClick(this,new RoutedEventArgs());}else await ProfilesAsync("import",raw);}
     }
     private async void FetchClick(object sender,RoutedEventArgs e){
         if(profilesBusy)return;
@@ -214,6 +236,21 @@ public partial class MainWindow : Window
         var d=new Microsoft.Win32.OpenFileDialog{Title="Select a Windows ISO",Filter="ISO images (*.iso)|*.iso",CheckFileExists=true};
         if(d.ShowDialog(this)==true)VmIso.Text=d.FileName;
     }
+    private async void VmResumeClick(object sender,RoutedEventArgs e){
+        if(creatingVm||guestCancel!=null)return;
+        var name=VmName.Text.Trim();
+        if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$"))return;
+        creatingVm=true;VmCreate.IsEnabled=false;
+        try{
+            var psi=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")){UseShellExecute=true,Verb="runas"};
+            foreach(var a in new[]{"-NoProfile","-ExecutionPolicy","Bypass","-File",Path.Combine(AppContext.BaseDirectory,"tools","vm-isolation","New-AgentVM.ps1"),"-Action","Resume","-Role","Agent","-Name",name,"-Pause"})psi.ArgumentList.Add(a);
+            using var worker=System.Diagnostics.Process.Start(psi)??throw new IOException();
+            VmStatus.Text="Verifying the existing VM and waiting for Windows setup…";
+            await worker.WaitForExitAsync();
+            VmStatus.Text=worker.ExitCode==0?"Guest setup confirmed.":"Setup incomplete. Check the VM console and pending setup files.";
+        }catch{VmStatus.Text="Cannot resume setup. Check administrator permission.";}
+        finally{creatingVm=false;VmCheckAsync();}
+    }
     private async void VmCreateClick(object sender,RoutedEventArgs e){
         if(creatingVm)return;
         var name=VmName.Text.Trim();
@@ -244,7 +281,7 @@ public partial class MainWindow : Window
             VmStatus.Text=runner.ExitCode switch{
                 0=>auto?"Guest setup confirmed. Keep the generated password.":"VM created. Continue Windows setup in Hyper-V Manager.",
                 2=>"VM creation cancelled.",
-                3=>"Guest installation incomplete. Check the console and protect the answer ISO.",
+                3=>"Setup timed out. Use Resume with the same VM name and Windows account. Protect the answer ISO.",
                 _=>"Creation failed or was interrupted. Inspect Hyper-V Manager for partial resources."
             };
         }catch(System.ComponentModel.Win32Exception ex) when(ex.NativeErrorCode==1223){

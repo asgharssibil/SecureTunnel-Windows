@@ -1,6 +1,6 @@
 ; Preview. Native route support is optional and requires separate connection consent.
 #define AppName "SecureTunnel Windows Development"
-#define AppVersion "0.4.0-rc2"
+#define AppVersion "0.4.0-rc3"
 [Setup]
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}

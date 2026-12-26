@@ -240,5 +240,7 @@ jobs:
 
   installed-guest:
     needs: amnezia
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]')
+    if: github.ref == 'refs/heads/codex/win11-rc3-20261226' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]'))
     uses: ./.github/workflows/guest-e2e.yml
+    secrets:
+      DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}

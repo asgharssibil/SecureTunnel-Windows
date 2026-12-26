@@ -20,6 +20,9 @@ func run()reply{
   defer func(){for i:=range b{b[i]=0}}()
   var result subscription.Result
   if os.Args[1]=="fetch"{result,e=subscription.Fetch(ctx,strings.TrimSpace(string(b)))}else{result,e=subscription.Parse(string(b))}
+  if e==subscription.ErrJSON{return bad("INVALID_JSON")}
+  if e==subscription.ErrNoServers{return bad("NO_OUTBOUNDS")}
+  if e!=nil&&os.Args[1]=="fetch"{return bad("SUBSCRIPTION_FAILED")}
   if e!=nil{return bad("IMPORT_REJECTED")}
   n,e:=v.Import(ctx,result);if e!=nil{return bad("VAULT_WRITE_FAILED")}
   list,e:=v.List(ctx);if e!=nil{return bad("VAULT_READ_FAILED")}

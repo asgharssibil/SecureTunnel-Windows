@@ -1,9 +1,9 @@
 name: GUI and Hyper-V data checks
 on:
   workflow_call:
-  push:
-    branches: ['codex/guest-tunnel-20261226']
-    paths: ['.github/workflows/guest-e2e.yml']
+    secrets:
+      DOT_RC2_REAL_PROFILE:
+        required: false
 permissions:
   contents: read
   actions: read
@@ -12,9 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        windows: ['10','11']
+        windows: ['11']
+        mode: ['fixture', 'real']
     env:
-      WINDOWS_ONLY: ${{ github.workflow == 'GUI and Hyper-V data checks' && '1' || '0' }}
+      WINDOWS_ONLY: '0'
       GUEST_RELEASE: ${{ matrix.windows }}
     runs-on: windows-2022
     timeout-minutes: 90
@@ -30,16 +31,14 @@ jobs:
         with:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
-          github-token: ${{ github.token }}
-          run-id: ${{ env.WINDOWS_ONLY == '1' && '51941717345' || github.run_id }}
       - name: Fetch peer fixture for disposable guests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: isolated-test-peer
           path: dot-setup
-          github-token: ${{ github.token }}
-          run-id: ${{ env.WINDOWS_ONLY == '1' && '51941717345' || github.run_id }}
       - name: Check Windows installation, GUI, data plane and failure handling
+        env:
+          DOT_RC2_REAL_PROFILE: ${{ matrix.mode == 'real' && secrets.DOT_RC2_REAL_PROFILE || '' }}
         shell: powershell
         run: |
           # Run in the same Windows PowerShell edition used by the shipped VM script.
@@ -50,5 +49,4 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
           Write-Host 'PASS native Windows PowerShell child security module preflight'
-          if($env:WINDOWS_ONLY -eq '1' -and (Get-FileHash .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash -ne '0cd23a5cb45a95eb8306c9d2125fe425e28b69c391baa279d81f8e2753c1d60e'){throw 'Unexpected installer'}
-          ./scripts/guest-e2e.ps1
+          if('${{ matrix.mode }}' -eq 'real'){ ./scripts/real-win11.ps1 }else{ ./scripts/guest-e2e.ps1 }

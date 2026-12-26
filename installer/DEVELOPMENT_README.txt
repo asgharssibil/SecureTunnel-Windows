@@ -1,4 +1,4 @@
-# SecureTunnel 0.4.0 RC2 for Windows x64
+# SecureTunnel 0.4.0 RC3 for Windows 11 x64
 
 Unsigned release candidate for disposable testing. Keep your previous installer and a recovery snapshot. The installer refuses to overwrite an existing preview. To preserve your current setup, evaluate this build on a separate Hyper-V capable machine. Do not rely on this build for sensitive traffic.
 

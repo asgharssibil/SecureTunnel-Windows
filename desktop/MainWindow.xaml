@@ -93,6 +93,7 @@
           <Button Content="Download Windows 11 Enterprise LTSC evaluation (English)" Click="DownloadEvaluation" HorizontalAlignment="Left"/>
           <Button Content="Get Windows ISO (opens Microsoft's website)" Click="VmGetIsoClick" HorizontalAlignment="Left"/>
           <CheckBox x:Name="VmAuto" IsChecked="True" Foreground="#E4EDF4" Margin="0,0,0,12" Content="Install Windows automatically (standard Workspace user and separate setup administrator)"/>
+          <Button Content="Resume timed-out Workspace setup" Click="VmResumeClick"/>
           <Button x:Name="VmCreate" Content="Create VM (administrator permission)" Click="VmCreateClick"/>
           <TextBlock x:Name="VmStatus" TextWrapping="Wrap" Margin="0,6,0,0"/>
         </StackPanel>

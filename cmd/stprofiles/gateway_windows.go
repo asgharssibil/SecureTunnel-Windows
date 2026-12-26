@@ -1,6 +1,8 @@
 package main
 import(
  "context"
+ "errors"
+ _ "embed"
  "crypto/tls"
  "crypto/x509"
  "crypto/rand"
@@ -21,21 +23,39 @@ import(
  "securetunnel/windows/internal/vault"
 )
 var gatewaySHA string
+// Independent public CA bundle for fresh, offline Windows installations.
+// Only the fixed trace URL uses this pool. Nothing is installed system-wide.
+//go:embed trace-roots.pem
+var traceRoots []byte
+
+func exitFailure(stage string)string{
+ if len(os.Args)==3&&os.Args[1]=="host-exit"{fmt.Fprint(os.Stderr,stage)}
+ return ""
+}
 func exitIP(ctx context.Context,proxy *url.URL)string{
  tr:=&http.Transport{DisableKeepAlives:true}
+ var recheck func()bool
  if proxy==nil&&len(os.Args)==3&&os.Args[1]=="host-exit"{
   name:=map[string]string{"WireGuard":"SecureTunnelWG","AmneziaWG":"SecureTunnelAWG","sing-box":"SecureTunnelProxy"}[os.Args[2]]
-  nic,e:=net.InterfaceByName(name);if e!=nil||name==""{return ""}
+  nic,e:=net.InterfaceByName(name);if e!=nil||name==""{return exitFailure("adapter")}
+  pool:=x509.NewCertPool()
+  if !pool.AppendCertsFromPEM(traceRoots){return exitFailure("roots")}
+  tr.TLSClientConfig=&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12}
   values,e:=nic.Addrs();if e!=nil{return ""}
   for _,v:=range values{
    pr,e:=netip.ParsePrefix(v.String());if e!=nil||!pr.Addr().Is4(){continue}
    src:=pr.Addr()
    binding,e:=network.NewInterfaceBinding(uint32(nic.Index),src)
-   if e!=nil||binding.Verify(ctx,netip.MustParseAddr("1.1.1.1"))!=nil{return ""}
+   if e!=nil{continue}
+   recheck=func()bool{return binding.Verify(ctx,netip.MustParseAddr("1.1.1.1"))==nil}
+   if !recheck(){continue}
    d:=net.Dialer{LocalAddr:&net.TCPAddr{IP:net.IP(src.AsSlice())},ControlContext:binding.Control}
-   tr.DialContext=d.DialContext;break
+   tr.DialContext=func(ctx context.Context,_,address string)(net.Conn,error){
+    if address!="1.1.1.1:443"{return nil,errors.New("unexpected trace address")}
+    return d.DialContext(ctx,"tcp4",address)
+   };break
   }
-  if tr.DialContext==nil{return ""}
+  if tr.DialContext==nil{return exitFailure("route")}
  }
  if proxy!=nil{tr.Proxy=http.ProxyURL(proxy)}else if len(os.Args)==2&&os.Args[1]=="guest-exit"{
   data,e:=io.ReadAll(io.LimitReader(os.Stdin,2<<20));if e!=nil{return ""}
@@ -45,9 +65,15 @@ func exitIP(ctx context.Context,proxy *url.URL)string{
  defer tr.CloseIdleConnections()
  c:=http.Client{Transport:tr,Timeout:7*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  req,e:=http.NewRequestWithContext(ctx,"GET","https://1.1.1.1/cdn-cgi/trace",nil);if e!=nil{return ""}
- r,e:=c.Do(req);if e!=nil{return ""};defer r.Body.Close()
- if r.StatusCode!=200{return ""}
- b,e:=io.ReadAll(io.LimitReader(r.Body,8192));if e!=nil{return ""}
+ r,e:=c.Do(req);if e!=nil{
+  var cert *tls.CertificateVerificationError
+  if errors.As(e,&cert){return exitFailure("certificate")}
+  if os.IsTimeout(e){return exitFailure("timeout")}
+  return exitFailure("transport")
+ };defer r.Body.Close()
+ if r.StatusCode!=200{return exitFailure("http")}
+ b,e:=io.ReadAll(io.LimitReader(r.Body,8193));if e!=nil||len(b)>8192{return exitFailure("body")}
+ if recheck!=nil&&!recheck(){return exitFailure("route")}
  for _,v:=range strings.Split(string(b),"\n"){
   if strings.HasPrefix(v,"ip="){a,e:=netip.ParseAddr(strings.TrimSpace(v[3:]));if e==nil&&a.IsGlobalUnicast()&&!a.IsPrivate(){return a.String()}}
  }

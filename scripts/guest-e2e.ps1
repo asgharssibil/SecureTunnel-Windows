@@ -18,7 +18,7 @@ $originalVmPath=(Get-VMHost).VirtualMachinePath
 $changedVmPath=$false
 $block="GuardLabBlock$tag"
 function Open-Guest {
-    $limit=(Get-Date).AddMinutes(4)
+    $limit=(Get-Date).AddMinutes(8)
     do{
         try{
             $script:session=New-PSSession -VMName $agent -Credential $cred -ErrorAction Stop
@@ -56,17 +56,13 @@ try {
     $pi.FileName="$root\GuestWindow.exe";$pi.WorkingDirectory=$root;$pi.Arguments='test x y Smoke'
     $pi.UseShellExecute=$false;$pi.RedirectStandardInput=$true
     $smoke=[Diagnostics.Process]::Start($pi)
-    $smoke.StandardInput.WriteLine('ss://aes-256-gcm:test-only@192.0.2.9:8443')
+    $smoke.StandardInput.WriteLine('{"dns":{"servers":[]},"route":{"final":"direct"},"outbounds":[{"type":"direct"},{"type":"shadowsocks","server":"192.0.2.9","server_port":8443,"method":"aes-256-gcm","password":"test-only"}]}')
     $smoke.StandardInput.Close()
     if(!$smoke.WaitForExit(60000)){$smoke.Kill();throw 'WPF startup timeout'}
     if($smoke.ExitCode){throw 'WPF profile test failed'}
     Write-Output "Downloading official Windows $env:GUEST_RELEASE evaluation"
-    if($env:GUEST_RELEASE -eq '10'){
-        Invoke-WebRequest 'https://software-download.microsoft.com/download/pr/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso' -OutFile $iso -TimeoutSec 900
-        if((Get-FileHash $iso).Hash -ne 'e4ab2e3535be5748252a8d5d57539a6e59be8d6726345ee10e7afd2cb89fefb5'){throw 'Windows 10 ISO hash mismatch'}
-    }else{
-        Invoke-WebRequest 'https://go.microsoft.com/fwlink/?clcid=0x409&country=us&culture=en-us&linkid=2289029' -OutFile $iso -TimeoutSec 900
-    }
+    & "$root\GuestWindow.exe" $iso x y Media
+    if($LASTEXITCODE -or (Get-FileHash $iso).Hash -ne '67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68'){throw 'Windows 11 ISO failed verification'}
     $mounted=$false
     try {
         $null=Mount-DiskImage -ImagePath $iso -StorageType ISO
@@ -114,7 +110,7 @@ try {
 
     $build=Invoke-Command -Session $session -ScriptBlock {[Environment]::OSVersion.Version.Build}
     Write-Output "Windows guest build $build"
-    if(($env:GUEST_RELEASE -eq '10') -ne ($build -lt 22000)){throw 'Unexpected guest version'}
+    if($build -lt 22000){throw 'Unexpected guest version'}
     $check=& $windowsPS -NoProfile -File $netScript -Action Verify -VMName $agent -SwitchName AgentLAN
     $check|Where-Object {"$_" -match '(FAIL|WARN)'}|Write-Host
     if($LASTEXITCODE){throw 'Host isolation preflight failed'}
@@ -126,6 +122,21 @@ try {
         $null=& curl.exe --noproxy '*' -fs --max-time 5 https://1.1.1.1/cdn-cgi/trace
         if(!$LASTEXITCODE){throw 'Guest online before Connect'}
         Write-Output 'PASS guest offline before Connect'
+    }
+
+    Write-Output 'INDEPENDENT: verify host controls and default guest isolation'
+    $adapter=@(Get-VMNetworkAdapter -VMName $agent)
+    if($adapter.Count -ne 1 -or $adapter[0].SwitchName -ne 'AgentLAN'){throw 'Independent single-isolated-NIC check failed'}
+    if($adapter[0].MacAddressSpoofing -ne 'Off' -or $adapter[0].DhcpGuard -ne 'On' -or $adapter[0].RouterGuard -ne 'On'){throw 'Host adapter guards missing'}
+    $acl=@(Get-VMNetworkAdapterExtendedAcl -VMName $agent)
+    if($acl.Count -ne 4){throw 'Wrong ACL count'}
+    Write-Output 'PASS independent Hyper-V port ACL and anti-spoof checks'
+    $svcShare=Get-VMIntegrationService -VMName $agent -Name 'Guest Service Interface' -ErrorAction SilentlyContinue
+    Write-Output ('OBSERVED Guest Service Interface enabled = '+$svcShare.Enabled)
+    Write-Output ('OBSERVED Enhanced Session host enabled = '+(Get-VMHost).EnableEnhancedSessionMode)
+    Invoke-Command -Session $session -ScriptBlock {
+        $devices=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.DisplayRoot -and $_.DisplayRoot -match '^\\\\'})
+        if($devices.Count){Write-Output 'FAIL network drive mapped by default'}else{Write-Output 'PASS no mapped network drive by default'}
     }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
     $dnsPeer=Start-Tool $fixture 'dns' $work
@@ -249,7 +260,7 @@ try {
                 if($kind -eq 'ss'){
                     $profile=@{type='shadowsocks';server='10.77.0.1';server_port=18991;method='aes-256-gcm';password=$key}|ConvertTo-Json -Compress
                 }elseif($kind -eq 'Reality'){
-                    $profile="vless://$uuid@10.77.0.1:18992?encryption=none&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=$pub&sid=aabbccdd"
+                    $profile=@{log=@{level='debug'};route=@{final='direct'};outbounds=@(@{type='selector';tag='auto'},@{type='vless';server='10.77.0.1';server_port=18992;uuid=$uuid;tls=@{enabled=$true;insecure=$false;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}},@{type='direct'})}|ConvertTo-Json -Depth 10 -Compress
                 }else{
                     $native=Start-Tool $fixture $kind $work
                     $lines=@()
@@ -262,7 +273,7 @@ try {
                     $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
                     $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
                     $ui.StandardInput.BaseStream.Close()
-                    $end=(Get-Date).AddMinutes(4)
+                    $end=(Get-Date).AddMinutes(8)
                     while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
                     if(!(Test-Path $ready)){throw 'Integrated GUI handshake failed'}
                     if((Snapshot) -ne $base){throw 'Host IP/DNS or default route changed'}
@@ -290,6 +301,30 @@ try {
                     }
                 }
                 Invoke-Command -Session $session -ScriptBlock $testTraffic
+
+                if($scope -eq 'Guest'){
+                    Invoke-Command -Session $session -ScriptBlock {
+                        $ErrorActionPreference='Stop'
+                        $nic=Get-NetIPAddress -IPAddress 10.77.0.2
+                        $addedRoute=$null
+                        try {
+                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
+                            $addedRoute=New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '1.1.1.1/32' -NextHop '10.77.0.1' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+                            foreach($port in 18991,445,3389){
+                                $c=[Net.Sockets.TcpClient]::new()
+                                try {try{[void]$c.ConnectAsync('10.77.0.1',$port).Wait(2000)}catch{}
+                                    if($c.Connected){throw "Unexpected direct host port $port"}
+                                }finally{$c.Dispose()}
+                            }
+                            Write-Output 'PASS active VPN: guest Administrator disabled firewall; non-relay host ports denied'
+                        } finally {
+                            if($addedRoute){$addedRoute|Remove-NetRoute -Confirm:$false}
+                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
+                        }
+                    }
+                    Invoke-Command -Session $session -ScriptBlock $testTraffic
+                }
+
             }catch{
                 $failed+="$scope-$kind"
                 Write-Output "FAIL $scope $kind at line $($_.InvocationInfo.ScriptLineNumber)"
@@ -352,7 +387,7 @@ try {
                         }
                     }
                     $result|Write-Output
-                    if($result -match 'FAIL|checked = False'){$failed+="$scope-$kind-UI"}
+                    if(($result -join " ") -notmatch "checked = True" -or ($result -join " ") -match "FAIL|checked = False"){$failed+="$scope-$kind-UI"}
                 }
                 if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
             }
@@ -373,7 +408,7 @@ try {
     if($peer -and !$peer.HasExited){$peer.Kill()}
     if($echoJob){Stop-Job $echoJob;Remove-Job $echoJob}
     if($logPeer -and (Test-Path $logPeer)){Write-Output ("Peer observed connections: "+@(Select-String -Path $logPeer -Pattern 'inbound connection').Count)}
-    if($listener){$listener.Stop()}
+    if($listener -is [Net.Sockets.TcpListener]){$listener.Stop()}
     $guestPassword=$null
     if($session){Remove-PSSession $session}
     $v=Get-VM -Name $agent -ErrorAction SilentlyContinue

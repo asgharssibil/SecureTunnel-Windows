@@ -48,7 +48,7 @@
 
     Remove: deletes the VM and, only with -DeleteDisk, its VHDX. Never touches the VPN.
 
-.PARAMETER Action   Create, Checkpoint or Remove.
+.PARAMETER Action   Create, Resume, Checkpoint or Remove.
 .PARAMETER Name     VM name (letters, digits, space, dot, underscore, hyphen).
 .PARAMETER Role     Agent or Lab (Create only).
 .PARAMETER IsoPath  Full path of a Windows ISO you obtained yourself (Create only).
@@ -67,7 +67,7 @@
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'High')]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('Create', 'Checkpoint', 'Remove')]
+    [ValidateSet('Create', 'Resume', 'Checkpoint', 'Remove')]
     [string]$Action,
 
     [Parameter(Mandatory = $true)]
@@ -476,6 +476,73 @@ function Wait-GuestInstall([guid]$VMId, [int]$TimeoutMinutes, [pscredential]$Cre
     return $false
 }
 
+function Finish-Install {
+    Write-Host "Waiting for the installation (up to $InstallTimeoutMinutes minutes). Do not close this window."
+    $finished = Wait-GuestInstall -VMId $vm.Id -TimeoutMinutes $InstallTimeoutMinutes -Credential $cred
+    if (-not $finished) {
+        Write-Host ''
+        Write-Host "The installation did not report completion within $InstallTimeoutMinutes minutes." -ForegroundColor Yellow
+        Write-Host "Check the VM console. The install media is still attached. The file $answerIsoPath contains the generated password: delete it once Windows is installed." -ForegroundColor Yellow
+        if($Role -eq 'Agent'){Write-Host 'Use Resume in SecureTunnel with the same VM name and Windows account.'}
+        Complete-Script 3
+    }
+
+    if($Role -eq 'Agent'){
+        $userPass=New-RandomPassword
+        $userSecure=ConvertTo-SecureString $userPass -AsPlainText -Force
+        Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $userSecure -ErrorAction Stop -ScriptBlock {
+            param([securestring]$pw)
+            $ErrorActionPreference='Stop'
+            $u=New-LocalUser -Name 'Workspace' -Password $pw -Description 'Standard desktop account'
+            $users=Get-LocalGroup -SID 'S-1-5-32-545'
+            if(!(Get-LocalGroupMember $users.Name|Where-Object {$_.SID -eq $u.SID})){Add-LocalGroupMember $users.Name -Member $u}
+            $admins=Get-LocalGroup -SID 'S-1-5-32-544'
+            if(Get-LocalGroupMember $admins.Name|Where-Object {$_.SID -eq $u.SID}){throw 'Unexpected privilege'}
+            $win='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI'
+            Set-ItemProperty $win LastLoggedOnUser '.\Workspace'
+            Set-ItemProperty $win LastLoggedOnSAMUser '.\Workspace'
+            Set-ItemProperty $win LastLoggedOnUserSID $u.SID.Value
+
+        }
+    }
+    $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
+    $null=New-Item $saved -ItemType Directory -Force
+    if((Get-Item -LiteralPath $saved).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected credentials directory'}
+    $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
+    if($Role -eq 'Agent'){Remove-Item -LiteralPath $pending -Force}
+    Stop-VM -VM $vm -Confirm:$false
+    $vm = Get-VM -Id $vm.Id
+    if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
+    Get-VMDvdDrive -VM $vm | Remove-VMDvdDrive -Confirm:$false
+    Remove-Item -LiteralPath $answerIsoPath -Force -ErrorAction Stop
+    $disk = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1
+    Set-VMFirmware -VM $vm -FirstBootDevice $disk
+    $label = if ($Role -eq 'Lab') { 'pre-test ' } else { 'clean install ' }
+    $label += (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    Checkpoint-VM -VM $vm -SnapshotName $label -Confirm:$false
+    Start-VM -VM $vm
+
+    Write-Host ''
+    Write-Host "VM '$Name' is installed and running. A checkpoint '$label' was taken before first use."
+    if($Role -eq 'Agent'){
+        if($Pause){
+            Add-Type -AssemblyName System.Windows.Forms
+            [void][System.Windows.Forms.MessageBox]::Show("Sign in as Workspace. Save this password now. "+$userPass,"Standard guest account")
+        }else{
+            $userSecure|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("user-"+$vm.Id+".dpapi")) -Encoding ASCII
+        }
+    }elseif($Pause){
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show("Lab setup administrator (agent) "+$password,"Save the lab password")
+    }
+    Write-Host 'Automatic sign-in for setup is disabled now.'
+    if ($Role -eq 'Agent') {
+        Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the authenticated relay)."
+        Write-Host 'Select VM only in SecureTunnel to start the guest VPN.' -ForegroundColor Yellow
+    }
+    Write-Host 'Windows is not activated. Nothing has been proven about isolation: follow docs/VM_ISOLATION.md and the manual checks.'
+}
+
 try {
     if ($Name -match '[. ]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') { throw 'Choose a valid Windows VM and folder name.' }
     if ($WhatIfPreference) { Write-Host "What if: $Action VM $Name"; Complete-Script 0 }
@@ -484,6 +551,24 @@ try {
     $network = Join-Path $here 'Manage-AgentNetwork.ps1'
 
     switch ($Action) {
+        'Resume' {
+            $vm=Get-VM -Name $Name
+            if($Role -ne 'Agent' -or $vm.Notes -ne 'SecureTunnel AgentVM v1'){throw 'Not a managed Agent VM'}
+            $folder=Join-Path (Get-VMHost).VirtualMachinePath $Name
+            $pending=Join-Path $folder ("pending-"+$vm.Id+".dpapi")
+            $answerIsoPath=Join-Path $folder "$Name-answer.iso"
+            foreach($item in $folder,$pending,$answerIsoPath){
+                if((Get-Item -LiteralPath $item).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected setup path'}
+            }
+            $disks=@(Get-VMHardDiskDrive -VM $vm)
+            if($disks.Count -ne 1 -or $disks[0].Path -ne (Join-Path $folder "$Name.vhdx") -or
+                @((Get-VMDvdDrive -VM $vm)|Where-Object Path -eq $answerIsoPath).Count -ne 1){throw 'Pending setup media changed'}
+            $cred=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content -LiteralPath $pending -Raw).Trim()))
+            & "$PSHOME\powershell.exe" -NoProfile -File $network -Action Verify -VMName $Name -SwitchName $SwitchName
+            if($LASTEXITCODE){throw 'Isolation verification failed'}
+            if($vm.State -eq 'Off'){Start-VM -VM $vm}
+            Finish-Install
+        }
         'Create' {
             if (-not $IsoPath -or $IsoPath -notmatch '\.iso$' -or $IsoPath.Contains('"') -or -not (Test-Path -LiteralPath $IsoPath -PathType Leaf)) {
                 throw 'IsoPath must be an existing .iso file.'
@@ -553,6 +638,13 @@ try {
                 Get-VMNetworkAdapter -VM $vm | Disconnect-VMNetworkAdapter
             }
 
+            if($Unattended){
+                $cred=[pscredential]::new('agent',(ConvertTo-SecureString $password -AsPlainText -Force))
+                if($Role -eq 'Agent'){
+                    $pending=Join-Path $folder ("pending-"+$vm.Id+".dpapi")
+                    $cred.Password|ConvertFrom-SecureString|Set-Content -LiteralPath $pending -Encoding ASCII -NoClobber
+                }
+            }
             Start-VM -VM $vm
 
             if (-not $Unattended) {
@@ -567,69 +659,7 @@ try {
                 Write-Host "VM '$Name' started. Windows installs by itself; you can watch it with:  vmconnect.exe localhost `"$Name`""
                 Start-Sleep -Seconds 2
                 [void](Send-BootKeys -VMName $Name -Seconds 25)
-                Write-Host "Waiting for the installation (up to $InstallTimeoutMinutes minutes). Do not close this window."
-                $cred = [pscredential]::new('agent', (ConvertTo-SecureString $password -AsPlainText -Force))
-                $finished = Wait-GuestInstall -VMId $vm.Id -TimeoutMinutes $InstallTimeoutMinutes -Credential $cred
-                if (-not $finished) {
-                    Write-Host ''
-                    Write-Host "The installation did not report completion within $InstallTimeoutMinutes minutes." -ForegroundColor Yellow
-                    Write-Host "Check the VM console. The install media is still attached. The file $answerIsoPath contains the generated password: delete it once Windows is installed." -ForegroundColor Yellow
-                    Complete-Script 3
-                }
-
-                if($Role -eq 'Agent'){
-                    $userPass=New-RandomPassword
-                    $userSecure=ConvertTo-SecureString $userPass -AsPlainText -Force
-                    Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $userSecure -ErrorAction Stop -ScriptBlock {
-                        param([securestring]$pw)
-                        $ErrorActionPreference='Stop'
-                        $u=New-LocalUser -Name 'Workspace' -Password $pw -Description 'Standard desktop account'
-                        $users=Get-LocalGroup -SID 'S-1-5-32-545'
-                        if(!(Get-LocalGroupMember $users.Name|Where-Object {$_.SID -eq $u.SID})){Add-LocalGroupMember $users.Name -Member $u}
-                        $admins=Get-LocalGroup -SID 'S-1-5-32-544'
-                        if(Get-LocalGroupMember $admins.Name|Where-Object {$_.SID -eq $u.SID}){throw 'Unexpected privilege'}
-                        $win='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI'
-                        Set-ItemProperty $win LastLoggedOnUser '.\Workspace'
-                        Set-ItemProperty $win LastLoggedOnSAMUser '.\Workspace'
-                        Set-ItemProperty $win LastLoggedOnUserSID $u.SID.Value
-
-                    }
-                }
-                $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
-                $null=New-Item $saved -ItemType Directory -Force
-                if((Get-Item -LiteralPath $saved).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected credentials directory'}
-                $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
-                Stop-VM -VM $vm -Confirm:$false
-                $vm = Get-VM -Id $vm.Id
-                if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
-                Get-VMDvdDrive -VM $vm | Remove-VMDvdDrive -Confirm:$false
-                Remove-Item -LiteralPath $answerIsoPath -Force -ErrorAction Stop
-                $disk = Get-VMHardDiskDrive -VM $vm | Select-Object -First 1
-                Set-VMFirmware -VM $vm -FirstBootDevice $disk
-                $label = if ($Role -eq 'Lab') { 'pre-test ' } else { 'clean install ' }
-                $label += (Get-Date -Format 'yyyy-MM-dd HH:mm')
-                Checkpoint-VM -VM $vm -SnapshotName $label -Confirm:$false
-                Start-VM -VM $vm
-
-                Write-Host ''
-                Write-Host "VM '$Name' is installed and running. A checkpoint '$label' was taken before first use."
-                if($Role -eq 'Agent'){
-                    if($Pause){
-                        Add-Type -AssemblyName System.Windows.Forms
-                        [void][System.Windows.Forms.MessageBox]::Show("Sign in as Workspace. Save this password now. "+$userPass,"Standard guest account")
-                    }else{
-                        $userSecure|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("user-"+$vm.Id+".dpapi")) -Encoding ASCII
-                    }
-                }elseif($Pause){
-                    Add-Type -AssemblyName System.Windows.Forms
-                    [void][System.Windows.Forms.MessageBox]::Show("Lab setup administrator (agent) "+$password,"Save the lab password")
-                }
-                Write-Host 'Automatic sign-in for setup is disabled now.'
-                if ($Role -eq 'Agent') {
-                    Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the authenticated relay)."
-                    Write-Host 'Select VM only in SecureTunnel to start the guest VPN.' -ForegroundColor Yellow
-                }
-                Write-Host 'Windows is not activated. Nothing has been proven about isolation: follow docs/VM_ISOLATION.md and the manual checks.'
+                Finish-Install
             }
         }
         'Checkpoint' {
@@ -660,7 +690,7 @@ try {
                 Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA "SecureTunnelWindows\$key-$ownedId.dpapi") -ErrorAction SilentlyContinue
             }
             if ($DeleteDisk) {
-                foreach ($d in @($ownDisk,$answer)) { if (Test-Path -LiteralPath $d -PathType Leaf) { Remove-Item -LiteralPath $d -Force } }
+                foreach ($d in @($ownDisk,$answer,(Join-Path $folder "pending-$ownedId.dpapi"))) { if (Test-Path -LiteralPath $d -PathType Leaf) { Remove-Item -LiteralPath $d -Force } }
             }
             Write-Host "VM '$Name' removed."
         }

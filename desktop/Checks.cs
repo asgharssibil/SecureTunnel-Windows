@@ -10,20 +10,28 @@ public partial class MainWindow
 {
     private ulong? hostEpoch;
     private DateTime nextCheck;
+    private long checkSequence;
     private async void CheckHostExit(string engine,ulong generation){
         if(hostEpoch==generation && DateTime.UtcNow<nextCheck)return;
+        long check=++checkSequence;string failure="probe";
         hostEpoch=generation;nextCheck=DateTime.UtcNow.AddSeconds(35);
         HostExit.Text="Checking the Windows tunnel…";
         try{
             var info=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"SecureTunnel.Profiles.exe")){
-                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
             };
             info.ArgumentList.Add("host-exit");info.ArgumentList.Add(engine);
             using var p=Process.Start(info)??throw new IOException();
-            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));
+            try{await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));}
+            finally{if(!p.HasExited)p.Kill();}
+            var code=await p.StandardError.ReadToEndAsync();
+            if(code is "adapter" or "roots" or "route" or "certificate" or "timeout" or "transport" or "http" or "body")failure=code;
             if(p.ExitCode!=0||!IPAddress.TryParse(await p.StandardOutput.ReadToEndAsync(),out var ip))throw new IOException();
-            if(hostEpoch==generation)HostExit.Text="Windows tunnel HTTPS exit · "+ip;
-        }catch{if(hostEpoch==generation)HostExit.Text="Windows exit unverified · check VPN and allowed routes";}
+            if(check==checkSequence&&hostEpoch==generation)HostExit.Text="Windows tunnel HTTPS exit · "+ip;
+        }catch{if(check==checkSequence&&hostEpoch==generation){
+            nextCheck=DateTime.UtcNow.AddSeconds(3);
+            HostExit.Text=$"Windows exit unverified · {failure} · retrying";
+        }}
     }
     private async void DownloadEvaluation(object sender,RoutedEventArgs e){
         if(sender is not Button button||creatingVm)return;
@@ -31,31 +39,11 @@ public partial class MainWindow
         button.IsEnabled=false;
         var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
         var target=Path.Combine(folder,"Win11-Evaluation-"+Guid.NewGuid().ToString("N")+".iso");
-        var partial=target+".part";
         try{
             Directory.CreateDirectory(folder);
-            using var handler=new HttpClientHandler{AllowAutoRedirect=false};
-            using var http=new HttpClient(handler){Timeout=TimeSpan.FromHours(2)};
-            var uri=new Uri("https://go.microsoft.com/fwlink/?clcid=0x409&country=us&culture=en-us&linkid=2289029");
-            for(int i=0;i<6;i++){
-                if(uri.Scheme!="https"||!uri.Host.EndsWith(".microsoft.com",StringComparison.OrdinalIgnoreCase)||!uri.IsDefaultPort)throw new IOException();
-                using var reply=await http.GetAsync(uri,HttpCompletionOption.ResponseHeadersRead);
-                if((int)reply.StatusCode is >=300 and <400){uri=new Uri(uri,reply.Headers.Location??throw new IOException());continue;}
-                reply.EnsureSuccessStatusCode();
-                await using(var stream=new FileStream(partial,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true)){
-                    using var input=await reply.Content.ReadAsStreamAsync();
-                    var buf=new byte[262144];long size=0;int n;
-                    while((n=await input.ReadAsync(buf.AsMemory()).AsTask().WaitAsync(TimeSpan.FromMinutes(2)))>0){
-                        size+=n;if(size>(12L<<30))throw new IOException();
-                        await stream.WriteAsync(buf.AsMemory(0,n));
-                        VmStatus.Text=$"Downloaded {size>>20} MiB";
-                    }
-                    if(size<(2L<<30)||reply.Content.Headers.ContentLength is long length&&length!=size)throw new IOException();
-                }
-                File.Move(partial,target);VmIso.Text=target;VmStatus.Text="ISO downloaded. Setup checks the Microsoft publisher.";return;
-            }
-            throw new IOException();
-        }catch{VmStatus.Text="Download failed. Choose an existing Windows ISO.";}
-        finally{button.IsEnabled=true;try{File.Delete(partial);}catch{}}
+            await EvaluationMedia.Download(target,new Progress<long>(size=>VmStatus.Text=$"Downloaded {size>>20} MiB"));
+            VmIso.Text=target;VmStatus.Text="Windows 11 ISO verified by SHA-256. Setup will also verify the publisher.";
+        }catch{VmStatus.Text="Microsoft download or SHA-256 check failed. Check free space and connection or select your Windows 11 ISO.";}
+        finally{button.IsEnabled=true;}
     }
 }

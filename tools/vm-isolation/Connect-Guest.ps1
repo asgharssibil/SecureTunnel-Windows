@@ -111,13 +111,13 @@ try {
         [Convert]::ToBase64String($_.RawData,[Base64FormattingOptions]::InsertLineBreaks)
         '-----END CERTIFICATE-----'
     }) -join [char]10
-    $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle -ScriptBlock {
-        param($dir,$roots)
+    $probeGuest={
+        param($dir,$roots,$tries)
         try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
         $v=[Diagnostics.ProcessStartInfo]::new()
         $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
         $v.RedirectStandardOutput=$true;$v.CreateNoWindow=$true
-        for($i=0;$i -lt 5;$i++){
+        for($i=0;$i -lt $tries;$i++){
             $c=[Diagnostics.Process]::Start($v)
             $bytes=[Text.Encoding]::UTF8.GetBytes($roots)
             $c.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
@@ -126,6 +126,7 @@ try {
             Start-Sleep 1
         }
     }
+    $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,5 -ScriptBlock $probeGuest
     if(!$visible -or $visible -ne $ip){throw 'Guest exit unverified'}
     $phase='monitor'
     $n=0
@@ -135,6 +136,13 @@ try {
             $live=Invoke-Command -Session $session -ScriptBlock { !$global:stWorker.HasExited }
             if(!$live){throw 'Guest offline'}
         }
+        if($n -gt 0 -and $n%18 -eq 0){
+            $phase='guest-HTTPS'
+            $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,1 -ScriptBlock $probeGuest
+            if(!$visible -or $visible -ne $ip){throw 'Guest check failed'}
+            $phase='monitor'
+        }
+        if($cancel.IsCompleted){break}
         if($gateway.HasExited){throw 'Stopped'}
         $writer.WriteLine("VERIFIED $ip")
         $n++

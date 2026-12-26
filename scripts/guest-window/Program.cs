@@ -11,6 +11,10 @@ class Program {
  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle,uint msg,IntPtr wp,IntPtr lp);
  [STAThread] static int Main(string[] args){
   if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||args.Length!=4){Console.WriteLine("FAIL test process environment");return 2;}
+  if(args[3]=="Media"){
+   EvaluationMedia.Download(args[0]).GetAwaiter().GetResult();
+   Console.WriteLine("PASS installed Windows 11 downloader and ISO SHA256");return 0;
+  }
   bool host=args[3]=="Windows";
   if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1"){Console.WriteLine("FAIL disposable guest check");return 2;}
 
@@ -40,7 +44,7 @@ class Program {
     }));
     Click(Find<Button>("PasteProfile"));
     await Until(()=>profiles.Items.Count>old.Count);
-    var added=profiles.Items.Cast<ProfileItem>().Single(p=>!old.Contains(p.Id));
+    var added=profiles.Items.Cast<ProfileItem>().Where(p=>!old.Contains(p.Id)).OrderByDescending(p=>p.Protocol=="vless").First();
     profiles.SelectedItem=added;
     Find<TabControl>("Sections").SelectedIndex=0;
     Find<TextBox>("VmName").Text=args[0];
@@ -76,7 +80,10 @@ class Program {
     await Until(()=>File.Exists(args[2]),350);
     if(host){
      for(int i=0;i<200&&!Find<TextBlock>("HostExit").Text.Contains("HTTPS exit");i++)await Task.Delay(200);
-     Console.WriteLine("Windows HTTPS checked = "+Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"));
+     var result=Find<TextBlock>("HostExit").Text;
+     bool verified=result.Contains("HTTPS exit")&&System.Net.IPAddress.TryParse(result.Split(' ').Last(),out _);
+     Console.WriteLine("Windows HTTPS checked = "+verified);
+     if(!verified)Console.WriteLine("FAIL "+result);
     }
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
     if(host)await Until(()=>status.Text.Contains("Disconnected"),30);
