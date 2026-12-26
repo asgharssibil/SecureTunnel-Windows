@@ -1,0 +1,28 @@
+name: Check available Windows host power and virtualization capabilities
+on:
+  push:
+    branches: ['codex/rc4-powerlab-20261227']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - name: Check host power support and disposable nested VM boot
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          powercfg /a
+          $name='STPower'+[guid]::NewGuid().ToString('N')
+          $vm=New-VM -Name $name -Generation 2 -NoVHD -MemoryStartupBytes 4GB
+          try{
+              Set-VMProcessor -VM $vm -Count 2 -ExposeVirtualizationExtensions $true
+              Start-VM -VM $vm
+              Start-Sleep 5
+              if((Get-VM -Id $vm.Id).State -ne 'Running'){throw 'Nested boot unavailable'}
+              Write-Host 'PASS outer VM starts with virtualization exposed'
+          }finally{
+              if((Get-VM -Id $vm.Id).State -ne 'Off'){Stop-VM -VM $vm -Force -TurnOff}
+              Remove-VM -VM $vm -Force
+          }
