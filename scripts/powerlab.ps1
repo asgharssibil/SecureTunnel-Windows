@@ -23,12 +23,17 @@ $originalVmPath=(Get-VMHost).VirtualMachinePath
 $changedVmPath=$false
 $block="GuardLabBlock$tag"
 function Open-Guest {
-    $limit=(Get-Date).AddMinutes(8)
+    $limit=(Get-Date).AddMinutes(14)
     do{
         try{
             $script:session=New-PSSession -VMName $agent -Credential $cred -ErrorAction Stop
             return
-        } catch { Start-Sleep -Seconds 5 }
+         } catch {
+           $v=Get-VM -Name $agent
+           Write-Host ("DIAGNOSTIC host state={0} heartbeat={1} uptime={2} error={3}" -f $v.State,$v.Heartbeat,$v.Uptime,$_.Exception.GetType().Name)
+           if($v.State -eq 'Off'){throw 'Lab stopped during nested hypervisor boot'}
+           Start-Sleep -Seconds 15
+        }
     }while((Get-Date) -lt $limit)
     throw 'PowerShell Direct guest session unavailable'
 }
@@ -133,6 +138,7 @@ try {
         if($os.Caption -notmatch 'Windows 11' -or (Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Not a Windows 11 Lab VM'}
         Write-Output ("Nested lab host "+$os.Caption+" "+$os.BuildNumber)
         powercfg /a
+        Write-Output ("DIAGNOSTIC VMX and SLAT capabilities "+((Get-CimInstance Win32_Processor|Select-Object VMMonitorModeExtensions,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions|ConvertTo-Json -Compress)))
         $data=@(Get-Disk|Where-Object {$_.PartitionStyle -eq 'RAW' -and !$_.IsBoot -and !$_.IsSystem -and $_.Size -eq 96GB})
         if($data.Count -ne 1){throw 'Scratch volume not found'}
         $data[0]|Initialize-Disk -PartitionStyle GPT -PassThru|New-Partition -UseMaximumSize -AssignDriveLetter|Format-Volume -FileSystem NTFS -NewFileSystemLabel 'STLabData' -Confirm:$false|Out-Null
