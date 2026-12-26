@@ -185,6 +185,7 @@ try {
         [pscustomobject]@{Resolver=$resolver;Google=$google;V4=$a.IP;V6=$c.IP;Second=$b.IP;DNS=$dns;DNS6=$v6dns;Details="trace4=$($a.Code)/$($a.Ms)ms ipify4=$($b.Code)/$($b.Ms)ms trace6=$($c.Code)/$($c.Ms)ms dns4=$dnsCode/${elapsed}ms"}
     }
     $control=& $probeBlock
+    Write-Output ("DIAGNOSTIC native status after optional IPv6="+$LASTEXITCODE)
     $directResolvers=@($control.Resolver)
     $directGoogle=@($control.Google)
     Write-Output ("CONTROL host "+$control.Details+" Akamai="+[bool]$control.Resolver+" Google="+[bool]$control.Google+" DNS6="+$control.DNS6)
@@ -542,6 +543,7 @@ try {
     Write-Output "INDEPENDENT external audit failure count=$failures"
     if($failures){throw 'Independent external qualification found failures'}
 } finally {
+    Write-Output ("DIAGNOSTIC native status before cleanup="+$LASTEXITCODE)
     $profileRaw=$null; $profileRawCopy=$null; $profileReduced=$null; $chosen=$null
     Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
     Get-NetFirewallRule -DisplayName $block -ErrorAction SilentlyContinue|Remove-NetFirewallRule
@@ -573,9 +575,22 @@ try {
         & $windowsPS -NoProfile -Command ('& ''{0}'' -Action Remove -SwitchName ''{1}'' -Confirm:$false' -f $netScript,$agentSwitch)
     }
     if(Test-Path (Join-Path $root 'unins000.exe')){
-        $null=Start-Process (Join-Path $root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+        $uninstalled=Start-Process (Join-Path $root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
     }
+    if($uninstalled -and $uninstalled.ExitCode){throw "Uninstaller failed"}
     if($changedVmPath){Set-VMHost -VirtualMachinePath $originalVmPath}
     if(Test-Path -LiteralPath $work){Remove-Item -LiteralPath $work -Recurse -Force}
+    Write-Output ("DIAGNOSTIC native status at cleanup end="+$LASTEXITCODE)
+    if((Get-VM -Name $agent -ErrorAction SilentlyContinue) -or (Test-Path $work)){throw 'Cleanup incomplete'}
+    if($direct -and $ownedNat){
+        if((Get-NetNat -Name $natName -ErrorAction SilentlyContinue) -or (Get-VMSwitch -Name $natName -ErrorAction SilentlyContinue)){throw 'NAT cleanup incomplete'}
+    }
     Write-Output 'PASS disposed test resources and temporary setup files'
 }
+
+# PowerShell exposes the last native exit code to the Actions wrapper.
+# After all assertions and cleanup, require a fresh positive host control.
+if($null -eq $failures -or $failures){throw 'External checks incomplete'}
+$postControl=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 https://1.1.1.1/cdn-cgi/trace)
+if($LASTEXITCODE -ne 0 -or $postControl -notcontains "ip=$hostExit"){throw 'Host IPv4 control changed after cleanup'}
+Write-Output "PASS final host positive control native status=$LASTEXITCODE"
