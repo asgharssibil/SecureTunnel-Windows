@@ -1,0 +1,54 @@
+name: VM only - GUI and isolated guest data
+on:
+  push:
+    branches:
+      - 'codex/guest-tunnel-20261226'
+    paths:
+      - '.github/workflows/guest-e2e.yml'
+      - 'scripts/guest-e2e.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-lab:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Wait for the pinned installer build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for($i=0;$i -lt 55;$i++){
+            $build = gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/51927815349 | ConvertFrom-Json
+            if($build.head_sha -ne '7223c65550a6281ec1329cb7c8e6a0279c825735'){throw 'Unexpected revision'}
+            if($build.status -eq 'completed'){break}
+            Start-Sleep 20
+          }
+          if($build.conclusion -ne 'success'){throw 'Candidate build not successful'}
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Fetch exact RC installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51927815349
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Exercise WFP failure and recovery in a disposable Windows 11 guest
+        shell: powershell
+        run: |
+          # Run in the same Windows PowerShell edition used by the shipped VM script.
+          # Avoid inheriting PowerShell 7 module paths into a Windows PowerShell child.
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+          Write-Host 'PASS native Windows PowerShell child security module preflight'
+          ./scripts/guest-e2e.ps1
