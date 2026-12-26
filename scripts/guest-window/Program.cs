@@ -13,7 +13,7 @@ class Program {
   if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||args.Length!=4)return 2;
   bool host=args[3]=="Windows";
   if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1")return 2;
-  Application.ResourceAssembly=typeof(MainWindow).Assembly;
+
   var app=new Application();
   var w=new MainWindow();
   T Find<T>(string name)=>(T)w.FindName(name);
@@ -46,6 +46,7 @@ class Program {
     Find<ComboBox>("Scope").SelectedIndex=host?1:0;
     await Until(()=>Find<Button>("ConnectButton").IsEnabled);
     Console.WriteLine("PASS WPF imported "+added.Protocol+" and enabled "+args[3]);
+    if(args[3]=="Smoke"){app.Shutdown(0);return;}
     stage="connect";
     if(host){
      var owner=new WindowInteropHelper(w).Handle;

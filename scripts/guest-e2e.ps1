@@ -52,6 +52,14 @@ try {
         return ($routes+$dns+@($result -match '^ip=')) -join '|'
     }
     $base=Snapshot
+    $pi=[Diagnostics.ProcessStartInfo]::new()
+    $pi.FileName="$root\GuestWindow.exe";$pi.WorkingDirectory=$root;$pi.Arguments='test x y Smoke'
+    $pi.UseShellExecute=$false;$pi.RedirectStandardInput=$true
+    $smoke=[Diagnostics.Process]::Start($pi)
+    $smoke.StandardInput.WriteLine('ss://aes-256-gcm:test-only@192.0.2.9:8443')
+    $smoke.StandardInput.Close()
+    if(!$smoke.WaitForExit(60000)){$smoke.Kill();throw 'WPF startup timeout'}
+    if($smoke.ExitCode){throw 'WPF profile test failed'}
     Write-Output "Downloading official Windows $env:GUEST_RELEASE evaluation"
     if($env:GUEST_RELEASE -eq '10'){
         Invoke-WebRequest 'https://software-download.microsoft.com/download/pr/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso' -OutFile $iso -TimeoutSec 900
@@ -306,6 +314,7 @@ try {
                     Set-Content $stop 'done'
                     if(!$ui.WaitForExit(30000)){$ui.Kill()}
                     $ui.StandardOutput.ReadToEnd()|Write-Output
+                    if($ui.ExitCode -and $ui.StandardError.ReadToEnd().Contains("Unhandled exception")){Write-Output 'FAIL WPF unhandled exception'}
                     if($ui.ExitCode){$failed+="$scope-$kind-UI"}
                     Start-Sleep 5
                     Invoke-Command -Session $session -ScriptBlock {
