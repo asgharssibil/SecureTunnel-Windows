@@ -2,7 +2,7 @@ name: RC1 VLESS connection preflight and Windows Claude VM retest (Dot)
 on:
   push:
     branches:
-      - 'dot/rc1-claude-vless-no-bom-ready'
+      - 'dot/rc1-claude-vless-90min'
     paths:
       - '.github/workflows/dot-rc1-claude-vless.yml'
       - 'scripts/dot-rc1-claude-vless.ps1'
@@ -12,7 +12,7 @@ permissions:
 jobs:
   windows-lab:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
