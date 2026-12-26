@@ -117,12 +117,12 @@ try {
         $v=[Diagnostics.ProcessStartInfo]::new()
         $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
         $v.RedirectStandardOutput=$true;$v.CreateNoWindow=$true
-        for($i=0;$i -lt 3;$i++){
+        for($i=0;$i -lt 5;$i++){
             $c=[Diagnostics.Process]::Start($v)
             $bytes=[Text.Encoding]::UTF8.GetBytes($roots)
             $c.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
             $c.StandardInput.BaseStream.Close()
-            if($c.WaitForExit(10000) -and $c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
+            if(!$c.WaitForExit(10000)){$c.Kill()}elseif($c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
             Start-Sleep 1
         }
     }
@@ -151,7 +151,7 @@ try {
     }
     if($session){
         try{Invoke-Command -Session $session -ScriptBlock {
-            if($global:stWorker -and !$global:stWorker.HasExited){$global:stWorker.Kill()}
+            if($global:stWorker -and !$global:stWorker.HasExited){$global:stWorker.Kill();[void]$global:stWorker.WaitForExit(4000)}
             Get-NetRoute -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -ErrorAction SilentlyContinue|Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
         } -ErrorAction SilentlyContinue|Out-Null}catch{}
         Remove-PSSession $session -ErrorAction SilentlyContinue

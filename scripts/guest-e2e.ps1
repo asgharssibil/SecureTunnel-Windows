@@ -164,40 +164,19 @@ try {
     Test-Fixture
     if($dnsPeer.HasExited){throw "DNS test responder failed"}
     if($echoJob.State -ne 'Running' -or $udpJob.State -ne 'Running'){throw "Echo state TCP=$($echoJob.State), UDP=$($udpJob.State)"}
+    Copy-Item -LiteralPath $fixture -Destination C:\Windows\Temp\transfer.exe -ToSession $session
     $testTraffic={
         $ErrorActionPreference='Stop'
-        $count=0
-        foreach($addr in '198.18.11.7','2001:db8:7::1'){
-            $ip=[ipaddress]$addr
-            foreach($proto in 'tcp','udp'){
-                $ok=$false;$c=$null
-                try{
-                    $sent=[guid]::NewGuid().ToByteArray()
-                    if($proto -eq 'tcp'){
-                        $c=[Net.Sockets.TcpClient]::new($ip.AddressFamily)
-                        if(!$c.ConnectAsync($ip,18081).Wait(6000)){throw 'no TCP'}
-                        $stream=$c.GetStream();$stream.ReadTimeout=6000
-                        $stream.Write($sent,0,$sent.Length)
-                        $b=New-Object byte[] 16
-                        $n=0
-                        while($n -lt 16){$read=$stream.Read($b,$n,16-$n);if(!$read){break};$n+=$read}
-                    }else{
-                        $c=[Net.Sockets.UdpClient]::new($ip.AddressFamily)
-                        $c.Client.ReceiveTimeout=6000
-                        $dest=[Net.IPEndPoint]::new($ip,18081)
-                        $c.Connect($dest)
-                        $null=$c.Send($sent,$sent.Length)
-                        $b=$c.Receive([ref]$dest)
-                    }
-                    $ok=([Convert]::ToBase64String($sent) -eq [Convert]::ToBase64String($b))
-                }catch{}finally{if($c){$c.Dispose()}}
-                if($ok){$count++;Write-Output "PASS $proto $addr"}else{Write-Output "FAIL $proto $addr"}
-            }
-        }
+        $route6=Get-NetRoute -AddressFamily IPv6 -ErrorAction SilentlyContinue|Where-Object {$_.InterfaceAlias -in 'STGuest','SecureTunnelProxy','SecureTunnelWG','SecureTunnelAWG'}
+        Write-Output ("IPv6 routes on tested tunnel "+@($route6).Count)
+        # Start a new independent socket client after the TUN exists. This avoids
+        # cached pre-tunnel address-family capabilities in the remoting process.
+        & C:\Windows\Temp\transfer.exe probe
+        $code=$LASTEXITCODE
         Clear-DnsClientCache
         $dns=Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
-        if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){$count++;Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS'}
-        if($count -ne 5){throw 'Transfer or DNS failed'}
+        if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
+        if($code){throw 'Transfer or DNS failed'}
     }
     $failed=@()
     foreach($scope in 'Guest','Windows'){
@@ -218,10 +197,18 @@ try {
                 $job=Start-Process C:\Windows\Temp\install.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS=native' -Wait -PassThru
                 if($job.ExitCode){throw 'Guest client installation failed'}
                 $global:dir=Join-Path $env:ProgramFiles 'SecureTunnel Development'
-                try{& "$dir\tools\vm-isolation\Install-WireGuard.ps1"}catch{Write-Output 'FAIL WireGuard MSI installation in offline guest'}
+                try{
+                    $wg=Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "'+$dir+'\tools\vm-isolation\Install-WireGuard.ps1"') -Wait -PassThru
+                    if($wg.ExitCode){throw 'WG install failed'}
+                }catch{Write-Output 'FAIL WireGuard MSI installation in offline guest'}
                 Write-Output 'PASS clean installation inside Windows guest'
             }
-            Copy-Item "$harness\GuestWindow.*" -Destination $root -ToSession $session
+            foreach($part in Get-ChildItem "$harness\GuestWindow.*" -File){
+                $target=Join-Path $root $part.Name
+                Copy-Item -LiteralPath $part.FullName -Destination $target -ToSession $session
+                $received=Invoke-Command -Session $session -ArgumentList $target -ScriptBlock {param($path) (Get-FileHash $path).Hash}
+                if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
+            }
             foreach($port in 18991,18992,18993){
                 $protocol='TCP';$app=$engine
                 if($port -eq 18993){$protocol='UDP';$app=$fixture}
@@ -268,6 +255,7 @@ try {
                         $p.FileName="$dir\GuestWindow.exe";$p.WorkingDirectory=$dir
                         $p.Arguments="test $ready $stop Windows"
                         $p.UseShellExecute=$false;$p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
+                        $p.CreateNoWindow=$true
                         $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
                         $p.EnvironmentVariables['ST_DISPOSABLE_GUEST']='1'
                         $global:client=[Diagnostics.Process]::Start($p)
@@ -333,7 +321,13 @@ try {
                         Set-Content $stop 'stop'
                         if(!$client.WaitForExit(50000)){$client.Kill()}
                         $client.StandardOutput.ReadToEnd()
-                        if($client.ExitCode){'FAIL Windows WPF exit'}
+                        if($client.ExitCode){
+                            Write-Output ("FAIL Windows WPF exit "+$client.ExitCode)
+                            $reason=$client.StandardError.ReadToEnd()
+                            foreach($pattern in 'FileNotFoundException','UnauthorizedAccessException','BadImageFormatException','XamlParseException','FileLoadException','Win32Exception','IOException','InvalidOperationException','PlatformNotSupportedException','TypeInitializationException','NullReferenceException','To run this application','failed to load','Unhandled exception','could not be found','runtimeconfig'){
+                                if($reason -match $pattern){Write-Output $pattern}
+                            }
+                        }
                     }
                     $result|Write-Output
                     if($result -match 'FAIL|checked = False'){$failed+="$scope-$kind-UI"}

@@ -10,10 +10,11 @@ class Program {
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle,out uint pid);
  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle,uint msg,IntPtr wp,IntPtr lp);
  [STAThread] static int Main(string[] args){
-  if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||args.Length!=4)return 2;
+  if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||args.Length!=4){Console.WriteLine("FAIL test process environment");return 2;}
   bool host=args[3]=="Windows";
-  if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1")return 2;
+  if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1"){Console.WriteLine("FAIL disposable guest check");return 2;}
 
+  Console.WriteLine("WPF startup "+args[3]);
   var app=new Application();
   var w=new MainWindow();
   T Find<T>(string name)=>(T)w.FindName(name);

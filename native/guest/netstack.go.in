@@ -23,6 +23,7 @@ type guestTunnel struct{
  outbound.Adapter
  stack *netstack.Net
  dev *device.Device
+ local []netip.Addr
 }
 var errGuest=errors.New("isolated tunnel unavailable")
 func registerGuest(registry *outbound.Registry){
@@ -34,7 +35,7 @@ func newGuest(_ context.Context,_ adapter.Router,_ log.ContextLogger, tag string
  dev:=device.NewDevice(tun,conn.NewStdNetBind(),device.NewLogger(device.LogLevelSilent,""))
  if e=dev.IpcSet(o.Policy);e!=nil{dev.Close();return nil,errGuest}
  if e=dev.Up();e!=nil{dev.Close();return nil,errGuest}
- return &guestTunnel{outbound.NewAdapter("st-guest",tag,[]string{"tcp","udp"},nil),stack,dev},nil
+ return &guestTunnel{outbound.NewAdapter("st-guest",tag,[]string{"tcp","udp"},nil),stack,dev,o.Addresses},nil
 }
 func(g *guestTunnel) Close()error{g.dev.Close();return nil}
 func(g *guestTunnel) DialContext(ctx context.Context,network string,d M.Socksaddr)(net.Conn,error){
@@ -43,7 +44,21 @@ func(g *guestTunnel) DialContext(ctx context.Context,network string,d M.Socksadd
 }
 func(g *guestTunnel) ListenPacket(ctx context.Context,d M.Socksaddr)(net.PacketConn,error){
  if ctx.Err()!=nil||!d.Addr.IsValid(){return nil,errGuest}
- local:=netip.IPv4Unspecified()
- if d.Addr.Is6(){local=netip.IPv6Unspecified()}
- return g.stack.ListenUDPAddrPort(netip.AddrPortFrom(local,0))
+ for _,local:=range g.local{
+  if local.Is4()!=d.Addr.Unmap().Is4(){continue}
+  u,e:=g.stack.ListenUDPAddrPort(netip.AddrPortFrom(local,0))
+  if e!=nil{return nil,errGuest}
+  return &guestPackets{u},nil
+ }
+ return nil,errGuest
+}
+
+// The gVisor UDP implementation expects a concrete *net.UDPAddr.
+// Route only numeric, unzoned destinations inside this private stack.
+type guestPackets struct{net.PacketConn}
+func(p *guestPackets)WriteTo(b []byte,to net.Addr)(int,error){
+ if to==nil{return 0,errGuest}
+ addr,e:=netip.ParseAddrPort(to.String())
+ if e!=nil||addr.Port()==0||addr.Addr().Zone()!=""{return 0,errGuest}
+ return p.PacketConn.WriteTo(b,net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr.Addr().Unmap(),addr.Port())))
 }

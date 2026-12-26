@@ -2,6 +2,7 @@
 package main
 import (
  "bufio"
+ "bytes"
  "crypto/ecdh"
  "crypto/rand"
  "encoding/base64"
@@ -54,7 +55,26 @@ func dnsServer(l net.Listener,u net.PacketConn){
  go func(){for{c,e:=l.Accept();if e!=nil{return};go dnsTCP(c)}}()
  go func(){var b [4096]byte;for{n,p,e:=u.ReadFrom(b[:]);if e!=nil{return};if r:=answer(b[:n]);len(r)>0{u.WriteTo(r,p)}}}()
 }
+func probe(){
+ failures:=0
+ for _,network:=range []string{"tcp4","udp4","tcp6","udp6"}{
+  endpoint:="198.18.11.7:18081"
+  if network[3]=='6'{endpoint="[2001:db8:7::1]:18081"}
+  c,e:=net.DialTimeout(network,endpoint,6*time.Second)
+  if e!=nil{fmt.Println("FAIL",network,e);failures++;continue}
+  c.SetDeadline(time.Now().Add(6*time.Second))
+  token:=make([]byte,16)
+  _,e=rand.Read(token);check(e)
+  _,e=c.Write(token)
+  reply:=make([]byte,len(token))
+  if e==nil{_,e=io.ReadFull(c,reply)}
+  c.Close()
+  if e!=nil||!bytes.Equal(token,reply){failures++;fmt.Println("FAIL",network,e)}else{fmt.Println("PASS",network,endpoint)}
+ }
+ if failures!=0{os.Exit(1)}
+}
 func main(){
+ if len(os.Args)==2&&os.Args[1]=="probe"{probe();return}
  if os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"||len(os.Args)!=2{return}
  if os.Args[1]=="dns"{
   l,e:=net.Listen("tcp4","127.0.0.1:18053");check(e)
