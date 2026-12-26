@@ -1,0 +1,29 @@
+name: RC1 installed GUI backend profile audit (Dot)
+on:
+  push:
+    branches:
+      - 'dot/rc1-native-import-provision'
+    paths:
+      - '.github/workflows/dot-rc1-native-import-provision.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-native:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact RC1 installer
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          repository: asgharssibil/SecureTunnel-Windows
+          run-id: 51611299096
+          github-token: ${{ github.token }}
+          path: dot-setup
+      - name: Audit installed profile import and provisioning backend
+        shell: pwsh
+        run: ./scripts/dot-rc1-native-import-provision.ps1
