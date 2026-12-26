@@ -163,7 +163,7 @@ jobs:
         shell: pwsh
         run: |
           $bad = 0
-          foreach ($f in (Get-ChildItem tools -Recurse -Filter *.ps1)) {
+          foreach ($f in (Get-ChildItem -Path tools,scripts -Recurse -Filter *.ps1)) {
             $tokens = $null; $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) { $bad++; foreach ($e in $errors) { Write-Host "$($f.Name):$($e.Extent.StartLineNumber): $($e.Message)" } }

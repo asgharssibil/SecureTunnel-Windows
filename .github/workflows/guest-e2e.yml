@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         windows: ['11']
-        mode: ['fixture', 'real']
+        mode: ['fixture', 'real', 'direct']
     env:
       WINDOWS_ONLY: '0'
       GUEST_RELEASE: ${{ matrix.windows }}
@@ -38,7 +38,8 @@ jobs:
           path: dot-setup
       - name: Check Windows installation, GUI, data plane and failure handling
         env:
-          DOT_RC2_REAL_PROFILE: ${{ matrix.mode == 'real' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          ST_LAB_MODE: ${{ matrix.mode }}
+          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'fixture' && secrets.DOT_RC2_REAL_PROFILE || '' }}
         shell: powershell
         run: |
           # Run in the same Windows PowerShell edition used by the shipped VM script.
@@ -49,4 +50,4 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
           Write-Host 'PASS native Windows PowerShell child security module preflight'
-          if('${{ matrix.mode }}' -eq 'real'){ ./scripts/real-win11.ps1 }else{ ./scripts/guest-e2e.ps1 }
+          if('${{ matrix.mode }}' -ne 'fixture'){ ./scripts/real-win11.ps1 }else{ ./scripts/guest-e2e.ps1 }

@@ -71,7 +71,9 @@ public partial class MainWindow
                 var line=await input.ReadLineAsync(timeout.Token);
                 if(line==null)throw new IOException();
                 if(line.StartsWith("VERIFIED ")&&IPAddress.TryParse(line[9..],out var ip)){
-                    verified=true;GuestState.Text=$"{name} · Hyper-V ACL checked · last verified exit {ip}";
+                    verified=true;GuestState.Text=$"{name} · Hyper-V ACL + DNS checked · last verified exit {ip}";
+                }else if(line=="CHECKING"){
+                    GuestState.Text=name+" · verifying tunnel HTTPS and DNS…";
                 }else if(Regex.IsMatch(line,@"^OFFLINE [a-zA-Z0-9-]{1,40}$")){
                     GuestState.Text="VM offline · check "+line[8..];break;
                 }else throw new IOException();

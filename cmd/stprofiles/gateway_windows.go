@@ -17,6 +17,7 @@ import(
  "path/filepath"
  "strings"
  "time"
+ "sync/atomic"
  "securetunnel/windows/internal/engine"
  "securetunnel/windows/internal/network"
  "securetunnel/windows/internal/session"
@@ -29,14 +30,18 @@ var gatewaySHA string
 var traceRoots []byte
 
 func exitFailure(stage string)string{
- if len(os.Args)==3&&os.Args[1]=="host-exit"{fmt.Fprint(os.Stderr,stage)}
+ if len(os.Args)>1&&(os.Args[1]=="host-exit"||os.Args[1]=="guest-exit"){fmt.Fprint(os.Stderr,stage)}
  return ""
 }
 func exitIP(ctx context.Context,proxy *url.URL)string{
  tr:=&http.Transport{DisableKeepAlives:true}
  var recheck func()bool
- if proxy==nil&&len(os.Args)==3&&os.Args[1]=="host-exit"{
-  name:=map[string]string{"WireGuard":"SecureTunnelWG","AmneziaWG":"SecureTunnelAWG","sing-box":"SecureTunnelProxy"}[os.Args[2]]
+ var dnsDial func(context.Context)(net.Conn,error)
+ guest:=len(os.Args)==2&&os.Args[1]=="guest-exit"
+ if proxy==nil{
+  if !guest&&(len(os.Args)!=3||os.Args[1]!="host-exit"){return exitFailure("mode")}
+  name:="STGuest"
+  if !guest{name=map[string]string{"WireGuard":"SecureTunnelWG","AmneziaWG":"SecureTunnelAWG","sing-box":"SecureTunnelProxy"}[os.Args[2]]}
   nic,e:=net.InterfaceByName(name);if e!=nil||name==""{return exitFailure("adapter")}
   pool:=x509.NewCertPool()
   if !pool.AppendCertsFromPEM(traceRoots){return exitFailure("roots")}
@@ -50,6 +55,7 @@ func exitIP(ctx context.Context,proxy *url.URL)string{
    recheck=func()bool{return binding.Verify(ctx,netip.MustParseAddr("1.1.1.1"))==nil}
    if !recheck(){continue}
    d:=net.Dialer{LocalAddr:&net.TCPAddr{IP:net.IP(src.AsSlice())},ControlContext:binding.Control}
+   dnsDial=func(ctx context.Context)(net.Conn,error){return d.DialContext(ctx,"tcp4","1.1.1.1:53")}
    tr.DialContext=func(ctx context.Context,_,address string)(net.Conn,error){
     if address!="1.1.1.1:443"{return nil,errors.New("unexpected trace address")}
     return d.DialContext(ctx,"tcp4",address)
@@ -63,9 +69,17 @@ func exitIP(ctx context.Context,proxy *url.URL)string{
   tr.TLSClientConfig=&tls.Config{RootCAs:pool,MinVersion:tls.VersionTLS12}
  }
  defer tr.CloseIdleConnections()
- c:=http.Client{Transport:tr,Timeout:7*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ // One deadline for both signals. Probe DNS concurrently so a cold
+ // resolver cannot silently extend the existing gateway health deadline.
+ ctx,cancel:=context.WithTimeout(ctx,7*time.Second);defer cancel()
+ var dnsOK chan bool
+ if dnsDial!=nil{
+  dnsOK=make(chan bool,1)
+  go func(){dnsOK<-checkDNS(ctx,dnsDial)}()
+ }
+ c:=http.Client{Transport:tr,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  req,e:=http.NewRequestWithContext(ctx,"GET","https://1.1.1.1/cdn-cgi/trace",nil);if e!=nil{return ""}
- r,e:=c.Do(req);if e!=nil{
+ r,e:=traceRequest(ctx,&c,req);if e!=nil{
   var cert *tls.CertificateVerificationError
   if errors.As(e,&cert){return exitFailure("certificate")}
   if os.IsTimeout(e){return exitFailure("timeout")}
@@ -73,12 +87,66 @@ func exitIP(ctx context.Context,proxy *url.URL)string{
  };defer r.Body.Close()
  if r.StatusCode!=200{return exitFailure("http")}
  b,e:=io.ReadAll(io.LimitReader(r.Body,8193));if e!=nil||len(b)>8192{return exitFailure("body")}
+ if dnsOK!=nil{
+  select{case ok:=<-dnsOK:if !ok{return exitFailure("dns")}
+  case <-ctx.Done():return exitFailure("dns")}
+ }
  if recheck!=nil&&!recheck(){return exitFailure("route")}
  for _,v:=range strings.Split(string(b),"\n"){
-  if strings.HasPrefix(v,"ip="){a,e:=netip.ParseAddr(strings.TrimSpace(v[3:]));if e==nil&&a.IsGlobalUnicast()&&!a.IsPrivate(){return a.String()}}
+  if strings.HasPrefix(v,"ip="){a,e:=netip.ParseAddr(strings.TrimSpace(v[3:]));if e==nil&&publicV4(a){return a.String()}}
  }
  return ""
 }
+func publicV4(ip netip.Addr)bool{
+ if !ip.Is4()||!ip.IsGlobalUnicast()||ip.IsPrivate(){return false}
+ for _,prefix:=range []string{"0.0.0.0/8","100.64.0.0/10","192.0.2.0/24","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","240.0.0.0/4"}{
+  if netip.MustParsePrefix(prefix).Contains(ip){return false}
+ }
+ return true
+}
+
+// No system resolver fallback. Even if a platform returns an answer from
+// cache, a successful connection over the bound socket is required.
+func checkDNS(ctx context.Context,dial func(context.Context)(net.Conn,error))bool{
+ var connected atomic.Bool
+ resolver:=net.Resolver{PreferGo:true,StrictErrors:true,Dial:func(c context.Context,_,_ string)(net.Conn,error){
+  conn,e:=dial(c)
+  if e==nil{connected.Store(true)}
+  return conn,e
+ }}
+ for attempt:=0;attempt<2;attempt++{
+  child,cancel:=context.WithTimeout(ctx,2800*time.Millisecond)
+  addrs,e:=resolver.LookupNetIP(child,"ip4","example.com.")
+  cancel()
+  if e==nil&&connected.Load(){
+   for _,ip:=range addrs{if ip.Unmap().Is4()&&ip.Unmap().IsGlobalUnicast()&&!ip.Unmap().IsPrivate(){return true}}
+  }
+  if ctx.Err()!=nil{return false}
+ }
+ return false
+}
+
+// Retry only temporary errors, once, on exactly the same transport.
+// Neither a changed address nor a certificate or route failure is retried.
+func traceRequest(ctx context.Context,c *http.Client,req *http.Request)(*http.Response,error){
+ child,cancel:=context.WithTimeout(ctx,4200*time.Millisecond)
+ // Response body reads still need the request context. Release on close.
+ r,e:=c.Do(req.Clone(child))
+ var cert *tls.CertificateVerificationError
+ retry:=e!=nil&&!errors.As(e,&cert)&&(os.IsTimeout(e)||errors.Is(e,io.EOF)||errors.Is(e,io.ErrUnexpectedEOF))
+ if e==nil{retry=r.StatusCode==502||r.StatusCode==503||r.StatusCode==504}
+ if !retry||ctx.Err()!=nil{
+  if e!=nil{cancel()}else{r.Body=&cancelBody{r.Body,cancel}}
+  return r,e
+ }
+ if r!=nil{r.Body.Close()}
+ cancel()
+ select{case <-ctx.Done():return nil,ctx.Err();case <-time.After(200*time.Millisecond):}
+ return c.Do(req.Clone(ctx))
+}
+type cancelBody struct{io.ReadCloser;cancel context.CancelFunc}
+func(b *cancelBody)Close()error{defer b.cancel();return b.ReadCloser.Close()}
+
 func gateway(id string)int{
  ctx,cancel:=context.WithCancel(context.Background());defer cancel()
  go func(){_,_=io.Copy(io.Discard,os.Stdin);cancel()}()
