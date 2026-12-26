@@ -1,11 +1,11 @@
-name: RC1 guest session and offline Claude diagnostic (Dot)
+name: RC1 guest administrator isolation resistance (Dot)
 on:
   push:
     branches:
-      - 'dot/rc1-guest-session-diagnostic'
+      - 'dot/rc1-guest-admin-tamper'
     paths:
       - '.github/workflows/dot-rc1-claude-vless.yml'
-      - 'scripts/dot-rc1-guest-session-diagnostic.ps1'
+      - 'scripts/dot-rc1-guest-admin-tamper.ps1'
 permissions:
   contents: read
   actions: read
@@ -31,10 +31,10 @@ jobs:
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
-      - name: Credential-free original guest and Claude offline isolation diagnostic
+      - name: Disposable guest administrator tamper resistance checks
         shell: powershell
         run: |
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
           $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
           $ProgressPreference = 'SilentlyContinue'
-          ./scripts/dot-rc1-guest-session-diagnostic.ps1
+          ./scripts/dot-rc1-guest-admin-tamper.ps1
