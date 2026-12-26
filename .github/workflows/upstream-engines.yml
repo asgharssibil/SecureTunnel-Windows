@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   sing-box:
     runs-on: windows-2022
@@ -236,3 +237,8 @@ jobs:
           go test -mod=readonly -count=5 -v -run '^Test(AWGDevicePing|SecureTunnelRebaseTUNPacket)$' github.com/amnezia-vpn/amneziawg-go/v3/device
           if ($LASTEXITCODE -ne 0) { throw 'Native AWG peer data path failed' }
           Pop-Location
+
+  installed-guest:
+    needs: amnezia
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]')
+    uses: ./.github/workflows/guest-e2e.yml

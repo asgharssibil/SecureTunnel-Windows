@@ -29,11 +29,11 @@
         Use -ImageIndex to choose another edition.
       * Generates an answer file (Autounattend.xml) and puts it on a small second ISO that
         is attached as a second DVD drive. The answer file partitions ONLY the new empty
-        virtual disk, creates a local administrator "agent" with a random password that is
-        printed once at the end, and logs it in automatically.
-      * Role Agent: a first-logon script inside the VM sets the static address, no gateway,
-        no DNS, IPv6 off, and points WinHTTP/WinINET and HTTP(S)_PROXY at the host proxy
-        address. Nothing else is reachable. Role Lab: no network configuration at all.
+        virtual disk. Setup uses a generated administrator password once. The host
+        keeps that credential protected with the enrolling user's Windows DPAPI.
+      * Role Agent configures an isolated IPv4 link without a default route.
+        The standard Workspace user does not need a system proxy. The temporary
+        guest TUN handles IPv4 and IPv6. Role Lab has no network configuration.
       * Presses a key for the "Press any key to boot from CD or DVD" prompt, checks the first-logon marker
         over PowerShell Direct and requests a clean shutdown, removes both DVDs and the answer ISO
         (it contains the password), takes a checkpoint and starts the VM.
@@ -369,11 +369,29 @@ finally {
     return $template.Replace('@@NETWORK@@', $flag).Replace('@@VMADDR@@', $VMAddress).Replace('@@PREFIX@@', [string]$PrefixLength).Replace('@@HOST@@', $HostAddress).Replace('@@PORT@@', [string]$ProxyPort)
 }
 
+function Protect-SetupFolder([string]$Path) {
+    $dir=Get-Item -LiteralPath $Path -ErrorAction Stop
+    if(!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        throw 'Setup directory is not a local directory'
+    }
+    # Called only on fresh directories before writing the first byte.
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($sid in 'S-1-5-18','S-1-5-32-544'){
+        $account=[Security.Principal.SecurityIdentifier]::new($sid)
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new($account,'FullControl','ContainerInherit, ObjectInherit','None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    if(!(Get-Acl -LiteralPath $Path).AreAccessRulesProtected){throw 'Setup folder ACL was not applied'}
+}
+
 function New-AnswerIso([string]$Path, [string]$AnswerXml, [string]$FirstLogon) {
     # Builds a small ISO with IMAPI2 (part of Windows). The folder is deleted afterwards.
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('st-answer-' + [guid]::NewGuid().ToString('N'))
     [void](New-Item -ItemType Directory -Path $work)
     try {
+        Protect-SetupFolder $work
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [System.IO.File]::WriteAllText((Join-Path $work 'Autounattend.xml'), $AnswerXml, $utf8)
         [System.IO.File]::WriteAllText((Join-Path $work 'firstlogon.ps1'), $FirstLogon, $utf8)
@@ -501,6 +519,7 @@ try {
             $folder = Split-Path -Parent $diskPath
             if (Test-Path -LiteralPath $folder) { throw 'The VM folder already exists. Choose a different name.' }
             New-Item -ItemType Directory -Path $folder | Out-Null
+            Protect-SetupFolder $folder
             New-VHD -Path $diskPath -SizeBytes ([int64]$DiskGB * 1GB) -Dynamic | Out-Null
             $vm = New-VM -Name $Name -Generation 2 -MemoryStartupBytes ([int64]$MemoryGB * 1GB) -VHDPath $diskPath
             $script:CreatedVm = $Name
@@ -575,10 +594,11 @@ try {
                         Set-ItemProperty $win LastLoggedOnUserSID $u.SID.Value
 
                     }
-                    $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
-                    $null=New-Item $saved -ItemType Directory -Force
-                    $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
                 }
+                $saved=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
+                $null=New-Item $saved -ItemType Directory -Force
+                if((Get-Item -LiteralPath $saved).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected credentials directory'}
+                $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
                 Stop-VM -VM $vm -Confirm:$false
                 $vm = Get-VM -Id $vm.Id
                 if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
@@ -600,10 +620,13 @@ try {
                     }else{
                         $userSecure|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("user-"+$vm.Id+".dpapi")) -Encoding ASCII
                     }
-                }else{ Write-Host "Lab admin: $password" -ForegroundColor Green }
+                }elseif($Pause){
+                    Add-Type -AssemblyName System.Windows.Forms
+                    [void][System.Windows.Forms.MessageBox]::Show("Lab setup administrator (agent) "+$password,"Save the lab password")
+                }
                 Write-Host 'Automatic sign-in for setup is disabled now.'
                 if ($Role -eq 'Agent') {
-                    Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the host proxy)."
+                    Write-Host "Network: the VM address is $VMAddress and it can reach only $HostAddress`:$ProxyPort (the authenticated relay)."
                     Write-Host 'Select VM only in SecureTunnel to start the guest VPN.' -ForegroundColor Yellow
                 }
                 Write-Host 'Windows is not activated. Nothing has been proven about isolation: follow docs/VM_ISOLATION.md and the manual checks.'

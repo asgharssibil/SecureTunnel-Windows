@@ -55,14 +55,14 @@ public partial class MainWindow : Window
         if(Scope.SelectedIndex!=1||guestCancel!=null)return;
         if(routePreview){
             string extra=p.Protocol=="WireGuard"?"Requires the signed WireGuard client available in setup.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
-            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. IP verification uses 1.1.1.1. Native routes follow AllowedIPs, including any split routes. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. IP verification uses 1.1.1.1. WireGuard and AmneziaWG require both default routes and tunnel addresses. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
             if(busy||serviceBusy||!routePreview)return;
         }
         pendingInfo=null;
         profilesBusy=true;UpdateControls();
         try{
             var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
-            if(provision.Error!=null){CommandState.Text=pendingInfo=routePreview?"Profile rejected. Check endpoint, tunnel address, allowed routes and installed engine.":"Selected profile was not accepted by the service.";return;}
+            if(provision.Error!=null){CommandState.Text=pendingInfo=provision.Error=="DUAL_STACK_REQUIRED"?"Entire Windows requires IPv4 and IPv6 tunnel addresses and AllowedIPs 0.0.0.0/0 and ::/0.":routePreview?"Profile rejected. Check endpoint, tunnel address, allowed routes and installed engine.":"Selected profile was not accepted by the service.";return;}
             if(!CanOperate||serviceBusy){CommandState.Text="Service is no longer ready.";return;}
             await SendAsync(serviceState=="Connected"?"switch":"connect",p.Id);
         }catch{CommandState.Text="Profile provisioning unavailable.";}

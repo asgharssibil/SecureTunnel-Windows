@@ -244,11 +244,9 @@ function Invoke-Setup {
     if ($VMName) { Invoke-VMSetup }
 
     Write-Host ''
-    Write-Host "Done. Next steps (manual):"
-    Write-Host "  1. In the VM: static IPv4 $VMAddress/$PrefixLength, NO gateway, NO DNS server; point applications at the proxy $HostAddress`:$ProxyPort."
-    Write-Host "  2. On the host: run the proxy bound to $HostAddress`:$ProxyPort whose outbound traffic can only use the VPN adapter (see sing-box-agent-proxy.example.json)."
-    Write-Host "  3. This tree has no system-wide Kill Switch (see docs/VM_ISOLATION.md): isolation here rests on this switch design and the port ACLs only."
-    Write-Host "  4. Run:  .\Manage-AgentNetwork.ps1 -Action Verify$(if ($VMName) { " -VMName $VMName" })  and then the manual checks in docs/VM_ISOLATION.md."
+    Write-Host 'The internal switch is ready. Do not enable internet sharing or NAT.'
+    Write-Host 'Use the SecureTunnel VM only scope after automatic Windows setup.'
+    Write-Host 'The relay requires a session key. Do not configure an HTTP proxy inside the guest.'
 }
 
 function Assert-ProxyAcl([object[]]$Rules) {
@@ -377,8 +375,9 @@ function Invoke-Remove {
             Assert-ProxyAcl @(Get-VMNetworkAdapterExtendedAcl -VMName $VMName)
         }
         if ($vm -and $PSCmdlet.ShouldProcess($VMName, 'Remove extended ACLs and disconnect its network adapter')) {
-            Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction SilentlyContinue | Remove-VMNetworkAdapterExtendedAcl
-            Get-VMNetworkAdapter -VM $vm | Disconnect-VMNetworkAdapter
+            Disconnect-VMNetworkAdapter -VMName $VMName -ErrorAction Stop
+            if((Get-VMSingleAdapter $VMName).SwitchName){throw 'Disconnect failed. ACLs remain in place.'}
+            Get-VMNetworkAdapterExtendedAcl -VMName $VMName -ErrorAction Stop | Remove-VMNetworkAdapterExtendedAcl
         }
     }
     $rules = @(Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue)

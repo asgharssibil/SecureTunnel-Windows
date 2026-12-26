@@ -64,7 +64,8 @@
           <TextBlock Text="Privacy status" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14"/>
           <TextBlock Text="Check Connection for filter mode. Guest traffic requires a separate isolation test." Margin="0,0,0,8"/>
           <TextBlock Text="DNS and IPv6 leakage: not verified" Margin="0,0,0,8"/>
-          <TextBlock Text="Public IP / location tests: not run" Margin="0,0,0,8"/>
+          <TextBlock Text="{Binding Text,ElementName=HostExit}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+          <TextBlock Text="{Binding Text,ElementName=GuestState}" TextWrapping="Wrap" Margin="0,0,0,8"/>
           <TextBlock Text="VM sessions check HTTPS through the selected VPN." TextWrapping="Wrap"/>
         </StackPanel>
       </TabItem>

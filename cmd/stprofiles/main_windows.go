@@ -3,7 +3,7 @@
 // Unprivileged GUI helper. Secrets are accepted on stdin, never in arguments.
 // Output contains only protocol and random profile ID.
 package main
-import("context";"encoding/json";"io";"os";"path/filepath";"strings";"time";"securetunnel/windows/internal/control";"securetunnel/windows/internal/subscription";"securetunnel/windows/internal/vault")
+import("context";"encoding/json";"io";"os";"path/filepath";"strings";"time";"securetunnel/windows/internal/control";"securetunnel/windows/internal/profile";"securetunnel/windows/internal/subscription";"securetunnel/windows/internal/vault")
 type reply struct{Profiles []vault.Metadata `json:"profiles,omitempty"`; Added int `json:"added"`; Skipped int `json:"skipped"`; Error string `json:"error,omitempty"`}
 func run()reply{
  bad:=func(s string)reply{return reply{Error:s}}
@@ -27,6 +27,7 @@ func run()reply{
  case "provision":
   if len(os.Args)!=3{return bad("INVALID_OPERATION")}
   protocol,raw,e:=v.Selected(ctx,os.Args[2]);if e!=nil{return bad("PROFILE_UNAVAILABLE")}
+  if (protocol=="WireGuard"||protocol=="AmneziaWG")&&!profile.FullWindowsRoutes(raw){return bad("DUAL_STACK_REQUIRED")}
   if e=control.ProvisionCandidate(ctx,control.ProvisionRequest{Version:control.Version,ProfileID:os.Args[2],Protocol:protocol,Original:raw});e!=nil{return bad("PROVISION_UNAVAILABLE")}
  case "delete":
   if len(os.Args)!=3{return bad("INVALID_OPERATION")};if e=v.Delete(ctx,os.Args[2]);e!=nil{return bad("DELETE_FAILED")}
