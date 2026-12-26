@@ -9,7 +9,17 @@ $ErrorActionPreference='Stop'
 $root=Split-Path (Split-Path $PSScriptRoot)
 $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$Channel,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
 $session=$null;$gateway=$null;$writer=$null;$phase='pipe';$nic=$null
+# Only read host routes. Changes invalidate the relay, never create a route
+# or an allow rule. The VM adapter ACL remains installed even after exit.
+function Read-Uplinks {
+    $paths=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop |
+        Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','::/0' } |
+        ForEach-Object { "$($_.InterfaceIndex)|$($_.NextHop)|$($_.RouteMetric)|$($_.InterfaceMetric)" } | Sort-Object)
+    if(!$paths.Count){throw 'No default network'}
+    return ($paths -join ',')
+}
 function Test-Guard {
+    if((Read-Uplinks) -ne $script:uplinks){$script:phase='host-network';throw 'Network changed'}
     $net=Join-Path $PSScriptRoot 'Manage-AgentNetwork.ps1'
     $null=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $net -Action Verify -VMName $VMName -SwitchName AgentLAN
     if($LASTEXITCODE -ne 0){throw 'Network preflight'}
@@ -23,6 +33,7 @@ try {
     $reader=[IO.StreamReader]::new($pipe)
     $cancel=$reader.ReadLineAsync()
     $phase='Hyper-V'
+    $script:uplinks=Read-Uplinks
     $vm=Get-VM -Name $VMName
     if($vm.Notes -ne 'SecureTunnel AgentVM v1' -or $vm.State -ne 'Running'){throw 'Unsupported VM'}
     $nic=Get-VMNetworkAdapter -VM $vm
@@ -116,18 +127,29 @@ try {
         try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
         $v=[Diagnostics.ProcessStartInfo]::new()
         $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
-        $v.RedirectStandardOutput=$true;$v.CreateNoWindow=$true
+        $v.RedirectStandardOutput=$true;$v.RedirectStandardError=$true;$v.CreateNoWindow=$true
         for($i=0;$i -lt $tries;$i++){
             $c=[Diagnostics.Process]::Start($v)
             $bytes=[Text.Encoding]::UTF8.GetBytes($roots)
             $c.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
             $c.StandardInput.BaseStream.Close()
-            if(!$c.WaitForExit(10000)){$c.Kill()}elseif($c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
+            try{
+                if(!$c.WaitForExit(10000)){$c.Kill()}
+                elseif($c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
+                else{
+                    $code=$c.StandardError.ReadToEnd()
+                    if($code -in 'certificate','roots'){return "ERROR-$code"}
+                    if($i -eq $tries-1 -and $code -in 'route','adapter','transport','dns','timeout','http','body'){return "ERROR-$code"}
+                }
+            }finally{$c.Dispose()}
             Start-Sleep 1
         }
     }
     $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,5 -ScriptBlock $probeGuest
+    if($visible -match '^ERROR-([a-z]+)$'){$phase='guest-'+$Matches[1];throw 'Guest probe failure'}
     if(!$visible -or $visible -ne $ip){throw 'Guest exit unverified'}
+    Test-Guard
+    if($cancel.IsCompleted -or $gateway.HasExited){throw 'Stopped'}
     $phase='monitor'
     $n=0
     while(!$cancel.IsCompleted -and !$gateway.HasExited){
@@ -137,8 +159,10 @@ try {
             if(!$live){throw 'Guest offline'}
         }
         if($n -gt 0 -and $n%18 -eq 0){
+            $writer.WriteLine('CHECKING')
             $phase='guest-HTTPS'
             $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,1 -ScriptBlock $probeGuest
+            if($visible -match '^ERROR-([a-z]+)$'){$phase='guest-'+$Matches[1];throw 'Guest probe failure'}
             if(!$visible -or $visible -ne $ip){throw 'Guest check failed'}
             $phase='monitor'
         }

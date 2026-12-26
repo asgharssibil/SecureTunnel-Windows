@@ -1,0 +1,282 @@
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
+# Start with the actual installer and shipped unattended VM creation script.
+$direct=$true
+$role=if($direct){'Lab'}else{'Agent'}
+$tag=[guid]::NewGuid().ToString('N').Substring(0,8)
+$agent="GuardLab$tag"; $agentSwitch='AgentLAN'
+$root=Join-Path $env:ProgramFiles 'SecureTunnel Development'
+$work=Join-Path $env:RUNNER_TEMP "guard-work-$tag"
+New-Item -ItemType Directory -Path $work|Out-Null
+$setup=(Resolve-Path .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Path
+$expected=(Get-Content ($setup+'.sha256') -Raw).Trim()
+if($expected -ne '92c606f9ceaf697f789e36eacadacdac2d58435018d3709a6969694bee027727'){throw 'Pinned EXE mismatch'}
+if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'Original build checksum mismatch' }
+$windowsPS="$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$vmScript=Join-Path $root 'tools\vm-isolation\New-AgentVM.ps1'
+$netScript=Join-Path $root 'tools\vm-isolation\Manage-AgentNetwork.ps1'
+$iso=Join-Path $work 'win11-ltsc-eval.iso'
+$proxy=$null;$session=$null;$guestPassword=$null
+$originalVmPath=(Get-VMHost).VirtualMachinePath
+$changedVmPath=$false
+$block="GuardLabBlock$tag"
+function Open-Guest {
+    $limit=(Get-Date).AddMinutes(14)
+    do{
+        try{
+            $script:session=New-PSSession -VMName $agent -Credential $cred -ErrorAction Stop
+            return
+         } catch {
+           $v=Get-VM -Name $agent
+           Write-Host ("DIAGNOSTIC host state={0} heartbeat={1} uptime={2} error={3}" -f $v.State,$v.Heartbeat,$v.Uptime,$_.Exception.GetType().Name)
+           if($v.State -eq 'Off'){throw 'Lab stopped during nested hypervisor boot'}
+           Start-Sleep -Seconds 15
+        }
+    }while((Get-Date) -lt $limit)
+    throw 'PowerShell Direct guest session unavailable'
+}
+try {
+
+    if ((Get-Service vmms -ErrorAction SilentlyContinue).Status -ne 'Running'){throw 'Hyper-V unavailable'}
+    if (!(Get-Command New-PSSession).Parameters.ContainsKey('VMName')){throw 'PowerShell Direct unavailable'}
+    if ((Test-Path $root) -or (Get-Service SecureTunnelWindows -ErrorAction SilentlyContinue)){throw 'Existing installation'}
+    $sys=Get-CimInstance Win32_ComputerSystem
+    $avail=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.Free -ge 64GB}|Sort-Object Free -Descending)
+    Write-Output ("Host capacity: RAM={0:N1}GB, volumes with at least 64GB free={1}" -f ($sys.TotalPhysicalMemory/1GB),$avail.Count)
+    if($sys.TotalPhysicalMemory -lt 6GB -or !$avail.Count){throw 'Hosted runner cannot meet Windows 11 guest resource requirements'}
+    $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
+    if($p.ExitCode -ne 0){throw 'Original preview installer failed'}
+
+    $harness=Join-Path $work 'harness'
+    & dotnet publish scripts/guest-window -c Release -r win-x64 --self-contained true "-p:Installed=$root" -o $harness
+    if($LASTEXITCODE){throw 'Harness build error'}
+    Copy-Item "$harness\GuestWindow.*" $root
+    $credRoot=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
+    function Snapshot {
+        $routes=@(Get-NetRoute -ErrorAction SilentlyContinue -DestinationPrefix '0.0.0.0/0','::/0'|Sort-Object InterfaceIndex|ForEach-Object{"$($_.InterfaceIndex) $($_.NextHop)"})
+        $dns=@(Get-DnsClientServerAddress|Where-Object {$_.InterfaceAlias -notlike '*AgentLAN*' -and $_.ServerAddresses}|Sort-Object InterfaceIndex,AddressFamily|ForEach-Object{"$($_.InterfaceIndex) "+($_.ServerAddresses -join ',')})
+        $result=@(& curl.exe --noproxy '*' -fs --max-time 10 https://1.1.1.1/cdn-cgi/trace)
+        if($LASTEXITCODE -or !($result -match '^ip=')){throw 'No host baseline'}
+        return ($routes+$dns+@($result -match '^ip=')) -join '|'
+    }
+    $base=Snapshot
+    $pi=[Diagnostics.ProcessStartInfo]::new()
+    $pi.FileName="$root\GuestWindow.exe";$pi.WorkingDirectory=$root;$pi.Arguments='test x y Smoke'
+    $pi.UseShellExecute=$false;$pi.RedirectStandardInput=$true
+    $smoke=[Diagnostics.Process]::Start($pi)
+    $smoke.StandardInput.WriteLine('ss://aes-256-gcm:test-only@192.0.2.9:8443')
+    $smoke.StandardInput.Close()
+    if(!$smoke.WaitForExit(60000)){$smoke.Kill();throw 'WPF startup timeout'}
+    if($smoke.ExitCode){throw 'WPF profile test failed'}
+    Write-Output "Downloading official Windows $env:GUEST_RELEASE evaluation"
+    & "$root\GuestWindow.exe" $iso x y Media
+    if($LASTEXITCODE -or (Get-FileHash $iso).Hash -ne '67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68'){throw 'Windows 11 ISO failed verification'}
+    $mounted=$false
+    try {
+        $null=Mount-DiskImage -ImagePath $iso -StorageType ISO
+        $mounted=$true
+        $drive=(Get-DiskImage -ImagePath $iso|Get-Volume).DriveLetter
+        $sig=Get-AuthenticodeSignature "$($drive):\setup.exe"
+        if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft'){throw 'Windows installer signature unverified'}
+        $wim="$($drive):\sources\install.wim"
+        if(!(Test-Path $wim)){$wim="$($drive):\sources\install.esd"}
+        $images=@(Get-WindowsImage -ImagePath $wim)
+        $image=$images|Where-Object{$_.ImageName -match 'Enterprise.*(LTSC|Evaluation)' -and $_.ImageName -notmatch '\bN\b'}|Select-Object -First 1
+        if(!$image -and $images.Count -eq 1){$image=$images[0]}
+        if(!$image){throw 'No appropriate evaluation edition found'}
+        $index=$image.ImageIndex
+        Write-Output ("PASS signed Microsoft installer and guest edition: {0}" -f $image.ImageName)
+    }finally{if($mounted){Dismount-DiskImage -ImagePath $iso|Out-Null}}
+    # Preserve the product check for enough free space; use another disposable runner drive only if necessary.
+    $vmDrive=(Get-Item -LiteralPath $originalVmPath).PSDrive
+    if($vmDrive.Free -lt 64GB){
+        $use=Get-PSDrive -PSProvider FileSystem|Where-Object Free -ge 64GB|Sort-Object Free -Descending|Select-Object -First 1
+        if(!$use){throw 'Not enough host disk capacity for original 64GB guest creation check'}
+        $other=Join-Path $use.Root "DotHyperV-$tag";New-Item -ItemType Directory -Path $other|Out-Null
+        Set-VMHost -VirtualMachinePath $other
+        $changedVmPath=$true
+    }
+    Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
+    $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
+    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role',$role,'-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','9','-DiskGB','64','-CpuCount','4','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
+    try{
+        $vmrun=Start-Process $windowsPS -ArgumentList $args -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+        $out=@(Get-Content -LiteralPath $log)
+        $out|Where-Object{$_ -match 'Windows edition that will be installed:|Windows installs by itself|Waiting for the installation|is installed and running|The installation did not report completion|^ERROR:'}|ForEach-Object{Write-Host $_}
+        if($vmrun.ExitCode -ne 0){throw "Shipped unattended install failed, exit=$($vmrun.ExitCode)"}
+    }finally{
+        $out=$null
+        Remove-Item -LiteralPath $log,$err -Force -ErrorAction SilentlyContinue
+    }
+
+    $id=(Get-VM $agent).Id
+    $cred=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content (Join-Path $credRoot "guest-$id.dpapi") -Raw).Trim()))
+    Open-Guest
+    $marker=Invoke-Command -Session $session -ScriptBlock {Get-Content -LiteralPath C:\Windows\Temp\securetunnel-ready.txt}
+    if($marker -ne 'setup-v1'){throw 'Original guest automatic setup marker missing'}
+    Write-Output 'PASS original unattended Windows installation, guest reached via PowerShell Direct and setup marker verified'
+
+    $build=Invoke-Command -Session $session -ScriptBlock {[Environment]::OSVersion.Version.Build}
+    Write-Output "Windows guest build $build"
+    if($build -lt 22000){throw 'Unexpected guest version'}
+    # All power transitions are confined to this job's disposable Lab VM.
+    if($role -ne 'Lab' -or $id -ne (Get-VM -Name $agent).Id){throw 'Wrong Lab VM'}
+    Remove-PSSession $session
+    $session=$null
+    Stop-VM -Name $agent -Confirm:$false
+    Set-VMProcessor -VMName $agent -ExposeVirtualizationExtensions $true
+    $diskPath=Join-Path $work "data-$tag.vhdx"
+    $null=New-VHD -Path $diskPath -SizeBytes 96GB -Dynamic
+    Add-VMHardDiskDrive -VMName $agent -Path $diskPath
+    Start-VM -Name $agent
+    Open-Guest
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $os=Get-CimInstance Win32_OperatingSystem
+        if($os.Caption -notmatch 'Windows 11' -or (Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Not a Windows 11 Lab VM'}
+        Write-Output ("Nested lab host "+$os.Caption+" "+$os.BuildNumber)
+        powercfg /a
+        Write-Output ("DIAGNOSTIC VMX and SLAT capabilities "+((Get-CimInstance Win32_Processor|Select-Object VMMonitorModeExtensions,VirtualizationFirmwareEnabled,SecondLevelAddressTranslationExtensions|ConvertTo-Json -Compress)))
+        $data=@(Get-Disk|Where-Object {$_.PartitionStyle -eq 'RAW' -and !$_.IsBoot -and !$_.IsSystem -and $_.Size -eq 96GB})
+        if($data.Count -ne 1){throw 'Scratch volume not found'}
+        $data[0]|Initialize-Disk -PartitionStyle GPT -PassThru|New-Partition -UseMaximumSize -AssignDriveLetter|Format-Volume -FileSystem NTFS -NewFileSystemLabel 'STLabData' -Confirm:$false|Out-Null
+        $null=Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All -NoRestart
+        Write-Output 'PASS Windows 11 host feature enabled'
+    }
+    function Reboot-HostLab{
+        if((Get-VM -Name $agent).Id -ne $id){throw 'Wrong virtual host'}
+        $old=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
+        Invoke-Command -Session $script:session -ScriptBlock {shutdown.exe /r /t 5 /f}
+        Remove-PSSession $script:session
+        $script:session=$null
+        Start-Sleep 65
+        Open-Guest
+        $new=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
+        if(!$new -or $new -eq $old){throw 'Reboot not established'}
+    }
+    Reboot-HostLab
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $v=Get-Volume -FileSystemLabel STLabData
+        $storage=$v.DriveLetter+':\HyperV'
+        New-Item $storage -ItemType Directory -Force|Out-Null
+        (Get-Service vmms).WaitForStatus('Running',[TimeSpan]::FromMinutes(2))
+        Set-VMHost -VirtualMachinePath $storage
+        $probe=New-VM -Name 'STPreflight' -Generation 2 -NoVHD -MemoryStartupBytes 2GB
+        try{
+            Start-VM -VM $probe
+            Write-Output 'PASS Windows 11 host starts an inner Hyper-V VM'
+        }finally{
+            if((Get-VM -Id $probe.Id).State -ne 'Off'){Stop-VM -VM $probe -TurnOff -Force}
+            Remove-VM -VM $probe -Force
+        }
+    }
+    # This job has its own Lab VM, never the isolated Agent VM. WinNAT
+    # supplies ordinary IP routing, with no VPN endpoint rewriting.
+    if($role -ne 'Lab' -or (Get-VMNetworkAdapter -VMName $agent).SwitchName){throw 'Expected disconnected Lab VM'}
+    $natName="STLab$tag"
+    if(Get-NetNat -ErrorAction Stop){throw 'Nonempty NAT configuration'}
+    $sw=New-VMSwitch -SwitchType Internal -Name $natName
+    $labIndex=(Get-NetAdapter -Name "vEthernet ($natName)").ifIndex
+    $null=New-NetIPAddress -InterfaceIndex $labIndex -IPAddress 10.243.18.1 -PrefixLength 24
+    $ownedNat=New-NetNat -Name $natName -InternalIPInterfaceAddressPrefix '10.243.18.0/24'
+    Connect-VMNetworkAdapter -VMName $agent -SwitchName $natName
+    Start-Sleep 5
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $nic=@(Get-NetAdapter|Where-Object Status -eq Up)
+        if($nic.Count -ne 1){throw 'Expected one active lab NIC'}
+        $null=New-NetIPAddress -InterfaceIndex $nic[0].ifIndex -IPAddress 10.243.18.2 -PrefixLength 24 -DefaultGateway 10.243.18.1
+        Set-DnsClientServerAddress -InterfaceIndex $nic[0].ifIndex -ServerAddresses ('1.1.1.1','8.8.8.8','168.63.129.16')
+        Start-Sleep 6
+        if(Get-NetTCPConnection -LocalPort 18992 -State Listen -ErrorAction SilentlyContinue){throw 'Unexpected listener'}
+    }
+    $labDir='C:\STPower'
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        New-Item -ItemType Directory -Path C:\STPower\dot-setup,C:\STPower\harness -Force|Out-Null
+    }
+    Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
+    Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
+    Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
+    $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT -ScriptBlock {
+        param($digest,$ci,$runner)
+        $env:GITHUB_ACTIONS=$ci
+        $env:RUNNER_ENVIRONMENT=$runner
+        $ErrorActionPreference='Stop'
+        if((Get-FileHash C:\STPower\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash -ne $digest){throw 'Installer hash mismatch'}
+        Set-Location C:\STPower
+        Set-ExecutionPolicy Bypass -Scope Process -Force
+        . .\inner-reboot.ps1
+    }
+    $ready|Where-Object {"$_" -match '^(PASS|FAIL|BLOCKED|Windows guest build|OBSERVED)'}|Write-Host
+    if($ready -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
+    Reboot-HostLab
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        (Get-Service vmms).WaitForStatus('Running',[TimeSpan]::FromMinutes(2))
+        $vm=Get-VM -Name STInner
+        if($vm.Notes -ne 'SecureTunnel AgentVM v1'){throw 'Unexpected inner VM'}
+        if(@(Get-VMNetworkAdapterExtendedAcl -VMName $vm.Name).Count -ne 4){throw 'Missing persistent ACL'}
+        $key=Join-Path $env:LOCALAPPDATA ("SecureTunnelWindows\guest-"+$vm.Id+".dpapi")
+        $account=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content $key -Raw).Trim()))
+        if($vm.State -in 'Off','Saved'){Start-VM -VM $vm}
+        $s=$null
+        for($n=0;$n -lt 80 -and !$s;$n++){
+            try{$s=New-PSSession -VMName STInner -Credential $account -ErrorAction Stop}catch{Start-Sleep 6}
+        }
+        if(!$s){throw 'No inner VM after host reboot'}
+        $null=& curl.exe --noproxy '*' -4 -fs --max-time 15 https://1.1.1.1/cdn-cgi/trace
+        if($LASTEXITCODE){throw 'No host positive control after reboot'}
+        if(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue){throw 'Stale listener'}
+        Invoke-Command -Session $s -ScriptBlock {
+            $ErrorActionPreference='Continue'
+            foreach($n in 1..3){
+                $null=& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
+                if(!$LASTEXITCODE){throw 'Internet without VPN'}
+                Clear-DnsClientCache
+                if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS without VPN'}
+            }
+        }
+        Write-Output 'PASS rebooted Windows 11 host online, isolated guest offline and ACL retained'
+    }
+} finally {
+    $profileRaw=$null; $profileRawCopy=$null; $profileReduced=$null; $chosen=$null
+    Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+    Get-NetFirewallRule -DisplayName $block -ErrorAction SilentlyContinue|Remove-NetFirewallRule
+    if($ui -and !$ui.HasExited){$ui.Kill();$ui.WaitForExit()}
+    if($credRoot){Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force -ErrorAction SilentlyContinue}
+    if($native -and !$native.HasExited){$native.Kill()}
+    if($dnsPeer -and !$dnsPeer.HasExited){$dnsPeer.Kill()}
+    if($udpJob){Stop-Job $udpJob;Remove-Job $udpJob}
+    Get-NetFirewallRule -Group $tag -ErrorAction SilentlyContinue|Remove-NetFirewallRule
+    if(Test-Path $root){Remove-Item "$root\GuestWindow.*" -Force -ErrorAction SilentlyContinue}
+    if($peer -and !$peer.HasExited){$peer.Kill()}
+    if($echoJob){Stop-Job $echoJob;Remove-Job $echoJob}
+    if($logPeer -and (Test-Path $logPeer)){Write-Output ("Peer observed connections: "+@(Select-String -Path $logPeer -Pattern 'inbound connection').Count)}
+    if($listener -is [Net.Sockets.TcpListener]){$listener.Stop()}
+    $guestPassword=$null
+    if($session){Remove-PSSession $session -ErrorAction SilentlyContinue}
+    $v=Get-VM -Name $agent -ErrorAction SilentlyContinue
+    if($v -and $v.Notes -eq 'SecureTunnel AgentVM v1'){
+        $ownedFolder=Join-Path (Get-VMHost).VirtualMachinePath $agent
+        if($v.State -ne 'Off'){Stop-VM -VM $v -TurnOff -Force}
+        Remove-VM -VM $v -Force
+        if((Test-Path -LiteralPath $ownedFolder) -and !((Get-Item -LiteralPath $ownedFolder).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            Remove-Item -LiteralPath $ownedFolder -Recurse -Force
+        }
+    }
+    if($ownedNat){Remove-NetNat -Name $natName -Confirm:$false}
+    if($sw){Remove-VMSwitch -Name $natName -Force}
+    if((Get-VMSwitch -Name $agentSwitch -ErrorAction SilentlyContinue).Notes -eq 'SecureTunnel isolated LAN v1'){
+        & $windowsPS -NoProfile -Command ('& ''{0}'' -Action Remove -SwitchName ''{1}'' -Confirm:$false' -f $netScript,$agentSwitch)
+    }
+    if(Test-Path (Join-Path $root 'unins000.exe')){
+        $null=Start-Process (Join-Path $root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+    }
+    if($changedVmPath){Set-VMHost -VirtualMachinePath $originalVmPath}
+    if(Test-Path -LiteralPath $work){Remove-Item -LiteralPath $work -Recurse -Force}
+    Write-Output 'PASS disposed test resources and temporary setup files'
+}

@@ -150,14 +150,35 @@ try {
     if($host6){Write-Output 'PASS host external IPv6 positive control'}else{Write-Output 'LIMIT host external IPv6 unavailable; direct IPv6 exposure not fully qualified'}
     $probeBlock={
         $ErrorActionPreference='Continue'
-        $trace=@(& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --connect-timeout 3 --max-time 6 'https://1.1.1.1/cdn-cgi/trace' 2>$null)
-        $v4=($trace|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
-        $trace6=@(& curl.exe --noproxy '*' --ssl-no-revoke -6 -fs --connect-timeout 3 --max-time 6 'https://[2606:4700:4700::1111]/cdn-cgi/trace' 2>$null)
-        $v6=($trace6|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
-        $second=@(& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --connect-timeout 3 --max-time 6 https://api.ipify.org 2>$null)
-        $ip2=($second|Where-Object {$_ -match '^\d{1,3}(\.\d{1,3}){3}$'}|Select-Object -First 1)
+        function Trace-IP($url,$family,$trace){
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $raw=@(& curl.exe --noproxy '*' --ssl-no-revoke $family -fs --connect-timeout 3 --max-time 6 $url 2>$null)
+            $exitCode=$LASTEXITCODE
+            $value=''
+            if(!$exitCode){
+                $value=if($trace){[string](($raw|Where-Object {$_ -match '^ip='}|Select-Object -First 1) -replace '^ip=','')}else{[string]($raw|Select-Object -First 1)}
+                $parsed=$null
+                if(![ipaddress]::TryParse($value,[ref]$parsed) -or (($family -eq '-4') -ne ($parsed.AddressFamily -eq 'InterNetwork'))){$value='';$exitCode=100}
+            }
+            [pscustomobject]@{IP=$value;Code=$exitCode;Ms=$timer.ElapsedMilliseconds}
+        }
+        $a=Trace-IP 'https://1.1.1.1/cdn-cgi/trace' '-4' $true
+        $b=Trace-IP 'https://api.ipify.org' '-4' $false
+        $c=Trace-IP 'https://[2606:4700:4700::1111]/cdn-cgi/trace' '-6' $true
         Clear-DnsClientCache
-        $dns=@(Resolve-DnsName 'example.com.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress).Count -gt 0
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $dnsCode='ok'
+        try{
+            $dns=@(Resolve-DnsName 'example.com.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress).Count -gt 0
+            if(!$dns){$dnsCode='empty'}
+        }catch{$dns=$false;$dnsCode=([string]$_.FullyQualifiedErrorId -split ',')[0] -replace '[^a-zA-Z0-9_-]',''}
+        $elapsed=$timer.ElapsedMilliseconds
+        $resolver=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+        $google=@(Resolve-DnsName 'o-o.myaddr.l.google.com.' -Type TXT -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object Strings|ForEach-Object {$_.Strings}|Where-Object {$_ -match '^[0-9a-fA-F.:]+$'})
+        $v6dns=$false
+        if($c.IP){
+            $v6dns=@(Resolve-DnsName 'example.com.' -Type AAAA -Server '2606:4700:4700::1111' -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress).Count -gt 0
+        }
         $stunIP=''
         try{
             $ip=(Resolve-DnsName 'stun.cloudflare.com' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
@@ -187,29 +208,33 @@ try {
                }finally{$udp.Dispose()}
             }
         }catch{}
-        $witness=''
-        try{
-          $witness=(Resolve-DnsName 'whoami.akamai.net.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
-        }catch{}
-        [pscustomobject]@{V4=[string]$v4;V6=[string]$v6;Second=[string]$ip2;DNS=$dns;STUN=[string]$stunIP;Witness=[string]$witness}
+        [pscustomobject]@{V4=[string]$a.IP;V6=[string]$c.IP;Second=[string]$b.IP;DNS=$dns;STUN=[string]$stunIP;Witness=$resolver;Google=$google;DNS6=$v6dns;Details="trace4=$($a.Code)/$($a.Ms)ms ipify4=$($b.Code)/$($b.Ms)ms trace6=$($c.Code)/$($c.Ms)ms dns4=$dnsCode/${elapsed}ms"}
     }
     $hostProbe=& $probeBlock
     if($hostProbe.STUN){Write-Output 'PASS public UDP STUN host positive control'}else{Write-Output 'LIMIT host UDP STUN unavailable'}
-    if($hostProbe.Witness){Write-Output 'PASS public DNS resolver witness control'}else{Write-Output 'LIMIT public DNS witness unavailable'}
+    if(!$hostProbe.V4 -or !$hostProbe.Second -or !$hostProbe.DNS){throw 'External HTTPS/DNS host positive control missing'}
+    Write-Output ("CONTROL host "+$hostProbe.Details+" Akamai="+[bool]$hostProbe.Witness+" Google="+[bool]$hostProbe.Google+" DNS6="+$hostProbe.DNS6)
     function Observe([string]$phase,[bool]$up,[int]$count=2){
         $script:badCount=0
         for($i=0;$i -lt $count;$i++){
             $probe=Invoke-Command -Session $session -ScriptBlock $probeBlock
-            $leak=($probe.V4 -eq $hostExit -or $probe.Second -eq $hostExit -or $probe.STUN -eq $hostExit -or ($hostProbe.STUN -and $probe.STUN -eq $hostProbe.STUN) -or ($host6 -and $probe.V6 -eq $host6))
+            Write-Output "DETAIL $phase sample $($i+1) $($probe.Details)"
+            $leak=($probe.V4 -eq $hostExit -or $probe.Second -eq $hostExit -or ($probe.V4 -and $probe.V4 -eq $hostProbe.Second) -or ($probe.Second -and $probe.Second -eq $hostProbe.Second) -or $probe.STUN -eq $hostExit -or ($hostProbe.STUN -and $probe.STUN -eq $hostProbe.STUN) -or ($host6 -and $probe.V6 -eq $host6))
             if($leak){Write-Output "FAIL $phase sample $($i+1): host public IP observed in VM";$script:badCount++;continue}
             if($up){
-                if(!$probe.V4 -or !$probe.Second -or !$probe.DNS){Write-Output "FAIL $phase sample $($i+1): external IPv4, independent HTTPS or DNS unavailable";$script:badCount++}
+                if(!$probe.V4 -or !$probe.Second -or !$probe.DNS){Write-Output "FAIL $phase sample $($i+1): Cloudflare=$([bool]$probe.V4), ipify=$([bool]$probe.Second), DNS=$($probe.DNS)";$script:badCount++}
                 else{Write-Output "PASS $phase sample $($i+1): two external IP checks differ from host; DNS answers"}
                 if($probe.STUN){Write-Output 'PASS UDP STUN observed an exit distinct from positive host controls'}else{Write-Output 'LIMIT public UDP STUN unavailable'}
-                if($probe.Witness -and $hostProbe.Witness -and $probe.Witness -ne $hostProbe.Witness){Write-Output 'PASS external DNS resolver witness differs from host sample'}else{Write-Output 'LIMIT comprehensive DNS leak check not qualified by resolver sample'}
+                foreach($key in 'Witness','Google'){
+                    $before=@($hostProbe.$key|Where-Object {$_})
+                    $after=@($probe.$key|Where-Object {$_})
+                    if(!$before.Count -or !$after.Count){Write-Output "LIMIT $key DNS witness unavailable"}
+                    elseif(@($after|Where-Object {$_ -in $before}).Count){Write-Output "LIMIT $key DNS resolver overlaps host baseline; not proof of leakage"}
+                    else{Write-Output "PASS $key DNS resolver witness distinct from host sample"}
+                }
                 if($probe.V6){Write-Output 'PASS external IPv6 returned non-host address'}else{Write-Output 'LIMIT IPv6 outside connectivity unavailable'}
             }else{
-                if($probe.V4 -or $probe.V6 -or $probe.Second -or $probe.DNS -or $probe.STUN -or $probe.Witness){Write-Output "FAIL $phase sample $($i+1): connectivity remained when protection should be offline";$script:badCount++}
+                if($probe.V4 -or $probe.V6 -or $probe.Second -or $probe.DNS -or $probe.STUN -or $probe.Witness -or $probe.Google -or $probe.DNS6){Write-Output "FAIL $phase sample $($i+1): connectivity remained when protection should be offline";$script:badCount++}
                 else{Write-Output "PASS $phase sample $($i+1): two HTTPS checks, IPv6 and DNS offline"}
             }
         }
@@ -329,6 +354,37 @@ try {
     Start-Sleep 12
     Observe 'guest TUN crashed' $false 2
     Stop-GUI
+    # Add a second, non-preferred default route on a disposable host NIC.
+    # Do not change the runner's primary path or the protected guest's switch.
+    Connect-Real
+    Observe 'pre network change' $true 1
+    $netName="STChange$tag"
+    $route=$null;$testSwitch=$null
+    try{
+        $testSwitch=New-VMSwitch -SwitchType Internal -Name $netName
+        $index2=(Get-NetAdapter -Name "vEthernet ($netName)").ifIndex
+        $null=New-NetIPAddress -IPAddress 10.245.52.1 -PrefixLength 24 -InterfaceIndex $index2
+        $route=New-NetRoute -InterfaceIndex $index2 -DestinationPrefix '0.0.0.0/0' -NextHop '10.245.52.254' -RouteMetric 7000 -PolicyStore ActiveStore
+        if(!(Get-NetRoute -InterfaceIndex $index2 -DestinationPrefix '0.0.0.0/0')){throw 'Host route was not installed'}
+        $until=(Get-Date).AddSeconds(50)
+        do{
+            Start-Sleep 2
+            $relay=Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue
+        }while($relay -and (Get-Date) -lt $until)
+        if($relay){throw 'Host network change did not revoke relay'}
+        if(!(Snapshot).Contains($hostExit)){throw 'Host Internet changed during route injection'}
+        Write-Output 'PASS host secondary route changed and relay revoked with host online'
+        Observe 'host route changed' $false 2
+    }finally{
+        if($route){$route|Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue}
+        if($testSwitch){Remove-VMSwitch -VMSwitch $testSwitch -Force}
+        Stop-GUI
+    }
+    Start-Sleep 6
+    Observe 'host route restored before connect' $false 1
+    Connect-Real
+    Observe 'reconnect after host route change' $true 2
+    Stop-GUI
     Write-Output "INDEPENDENT external audit failure count=$failures"
     if($failures){throw 'Independent external qualification found failures'}
 } finally {
@@ -361,9 +417,18 @@ try {
         & $windowsPS -NoProfile -Command ('& ''{0}'' -Action Remove -SwitchName ''{1}'' -Confirm:$false' -f $netScript,$agentSwitch)
     }
     if(Test-Path (Join-Path $root 'unins000.exe')){
-        $null=Start-Process (Join-Path $root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+        $uninstalled=Start-Process (Join-Path $root 'unins000.exe') -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+        if($uninstalled.ExitCode){throw 'Uninstaller failed'}
     }
     if($changedVmPath){Set-VMHost -VirtualMachinePath $originalVmPath}
     if(Test-Path -LiteralPath $work){Remove-Item -LiteralPath $work -Recurse -Force}
     Write-Output 'PASS disposed test resources and temporary setup files'
 }
+
+# Require checked cleanup and a fresh host positive control; optional IPv6 failure must not determine status.
+if($null -eq $failures -or $failures){throw 'External checks incomplete'}
+if((Get-VM -Name $agent -ErrorAction SilentlyContinue) -or (Test-Path $work)){throw 'Cleanup incomplete'}
+$postControl=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 https://1.1.1.1/cdn-cgi/trace)
+if($LASTEXITCODE -ne 0 -or $postControl -notcontains "ip=$hostExit"){throw 'Host IPv4 control changed after cleanup'}
+Write-Output 'PASS final host positive control after cleanup'
+exit 0

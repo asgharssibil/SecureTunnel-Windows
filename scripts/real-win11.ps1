@@ -5,6 +5,8 @@ Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
 if([string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
+$direct=$env:ST_LAB_MODE -eq 'direct'
+$role=if($direct){'Lab'}else{'Agent'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
 $agent="GuardLab$tag"; $agentSwitch='AgentLAN'
 $root=Join-Path $env:ProgramFiles 'SecureTunnel Development'
@@ -94,7 +96,7 @@ try {
     }
     Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
     $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
-    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
+    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role',$role,'-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
     try{
         $vmrun=Start-Process $windowsPS -ArgumentList $args -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
         $out=@(Get-Content -LiteralPath $log)
@@ -115,6 +117,7 @@ try {
     $build=Invoke-Command -Session $session -ScriptBlock {[Environment]::OSVersion.Version.Build}
     Write-Output "Windows guest build $build"
     if($build -lt 22000){throw 'Unexpected guest version'}
+    if(!$direct){
     $check=& $windowsPS -NoProfile -File $netScript -Action Verify -VMName $agent -SwitchName AgentLAN
     $check|Where-Object {"$_" -match '(FAIL|WARN)'}|Write-Host
     if($LASTEXITCODE){throw 'Host isolation preflight failed'}
@@ -128,6 +131,7 @@ try {
         Write-Output 'PASS guest offline before Connect'
     }
 
+    }
     # Actual imported profile over external VPN peer. Never print profile or IP addresses.
     try{$actual=$profileRaw | ConvertFrom-Json -ErrorAction Stop}catch{throw "Invalid protected input"}
     $chosen=@($actual.outbounds|Where-Object {$_.type -eq 'vless'})[0]
@@ -149,19 +153,44 @@ try {
     if($host6){Write-Output 'PASS host external IPv6 positive control'}else{Write-Output 'LIMIT host external IPv6 unavailable; direct IPv6 exposure not fully qualified'}
     $probeBlock={
         $ErrorActionPreference='Continue'
-        $trace=@(& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --connect-timeout 3 --max-time 6 'https://1.1.1.1/cdn-cgi/trace' 2>$null)
-        $v4=($trace|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
-        $trace6=@(& curl.exe --noproxy '*' --ssl-no-revoke -6 -fs --connect-timeout 3 --max-time 6 'https://[2606:4700:4700::1111]/cdn-cgi/trace' 2>$null)
-        $v6=($trace6|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
-        $second=@(& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --connect-timeout 3 --max-time 6 https://api.ipify.org 2>$null)
-        $ip2=($second|Where-Object {$_ -match '^\d{1,3}(\.\d{1,3}){3}$'}|Select-Object -First 1)
+        function Trace-IP($url,$family,$trace){
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $raw=@(& curl.exe --noproxy '*' --ssl-no-revoke $family -fs --connect-timeout 5 --max-time 10 $url 2>$null)
+            $exitCode=$LASTEXITCODE
+            $value=''
+            if(!$exitCode){
+                $value=if($trace){[string](($raw|Where-Object {$_ -match '^ip='}|Select-Object -First 1) -replace '^ip=','')}else{[string]($raw|Select-Object -First 1)}
+                $parsed=$null
+                if(![ipaddress]::TryParse($value,[ref]$parsed) -or (($family -eq '-4') -ne ($parsed.AddressFamily -eq 'InterNetwork'))){$value='';$exitCode=100}
+            }
+            [pscustomobject]@{IP=$value;Code=$exitCode;Ms=$timer.ElapsedMilliseconds}
+        }
+        $a=Trace-IP 'https://1.1.1.1/cdn-cgi/trace' '-4' $true
+        $b=Trace-IP 'https://api.ipify.org' '-4' $false
+        $c=Trace-IP 'https://[2606:4700:4700::1111]/cdn-cgi/trace' '-6' $true
         Clear-DnsClientCache
-        $dns=@(Resolve-DnsName 'example.com.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress).Count -gt 0
-        $witness=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
-        $udp=@(Resolve-DnsName 'whoami.cloudflare.' -Type TXT -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object Strings)
-        [pscustomobject]@{Resolver=$witness;UDP=$udp.Count;V4=[string]$v4;V6=[string]$v6;Second=[string]$ip2;DNS=$dns}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $dnsCode='ok'
+        try{
+            $dns=@(Resolve-DnsName 'example.com.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress).Count -gt 0
+            if(!$dns){$dnsCode='empty'}
+        }catch{$dns=$false;$dnsCode=([string]$_.FullyQualifiedErrorId -split ',')[0] -replace '[^a-zA-Z0-9_-]',''}
+        $elapsed=$timer.ElapsedMilliseconds
+        $resolver=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+        $google=@(Resolve-DnsName 'o-o.myaddr.l.google.com.' -Type TXT -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object Strings|ForEach-Object {$_.Strings}|Where-Object {$_ -match '^[0-9a-fA-F.:]+$'})
+        $v6dns=$false
+        if($c.IP){
+            $v6dns=@(Resolve-DnsName 'example.com.' -Type AAAA -Server '2606:4700:4700::1111' -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress).Count -gt 0
+        }
+        [pscustomobject]@{Resolver=$resolver;Google=$google;V4=$a.IP;V6=$c.IP;Second=$b.IP;DNS=$dns;DNS6=$v6dns;Details="trace4=$($a.Code)/$($a.Ms)ms ipify4=$($b.Code)/$($b.Ms)ms trace6=$($c.Code)/$($c.Ms)ms dns4=$dnsCode/${elapsed}ms"}
     }
-    $directResolvers=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+    $control=& $probeBlock
+    $directResolvers=@($control.Resolver)
+    $directGoogle=@($control.Google)
+    Write-Output ("CONTROL host "+$control.Details+" Akamai="+[bool]$control.Resolver+" Google="+[bool]$control.Google+" DNS6="+$control.DNS6)
+    if($control.V4 -ne $hostExit -or !$control.Second){throw 'External HTTPS positive controls unavailable'}
+    $directIPs=@($hostExit,$control.Second)
+    if($host6){$directIPs+=$host6}
     # A STUN binding reply is correlated to a fresh random transaction.
     # No addresses or response payloads are printed to the build log.
     $udpWitness={
@@ -194,33 +223,45 @@ try {
             return 'invalid'
         }catch{return 'unavailable'}finally{$udp.Dispose()}
     }
+    $positiveUDP=& $udpWitness
+    if($positiveUDP -match '^\d{1,3}(\.\d{1,3}){3}$'){$directIPs+=$positiveUDP;Write-Output 'PASS UDP host positive control'}else{Write-Output 'BLOCKED host UDP control'}
     function Measure-UDP($phase){
         $address=Invoke-Command -Session $session -ScriptBlock $udpWitness
-        if($address -eq $hostExit){Write-Output "FAIL $phase UDP host address";$script:failures++}
+        if($address -in $directIPs){Write-Output "FAIL $phase UDP host address";$script:failures++}
         elseif($address -match '^\d{1,3}(\.\d{1,3}){3}$'){Write-Output "PASS $phase external UDP4 STUN reply differs from host HTTPS exit"}
         else{Write-Output "LIMIT $phase external UDP4 witness unavailable"}
     }
     function Observe([string]$phase,[bool]$up,[int]$count=2){
-        $script:badCount=0
-        for($i=0;$i -lt $count;$i++){
+        for($i=1;$i -le $count;$i++){
             $probe=Invoke-Command -Session $session -ScriptBlock $probeBlock
-            $leak=($probe.V4 -eq $hostExit -or $probe.Second -eq $hostExit -or ($host6 -and $probe.V6 -eq $host6))
-            if($up){
-                if(!$directResolvers.Count -or !$probe.Resolver){Write-Output 'BLOCKED external resolver comparison'}
-                elseif(@($probe.Resolver|Where-Object {$_ -in $directResolvers}).Count){Write-Output 'INCONCLUSIVE same recursive resolver observed'}
-                else{Write-Output 'PASS different recursive resolver observed by Akamai (sample only)'}
-            }elseif($probe.Resolver){Write-Output 'FAIL resolver replied while offline';$script:badCount++}
-            if($leak){Write-Output "FAIL $phase sample $($i+1): host public IP observed in VM";$script:badCount++;continue}
-            if($up){
-                if(!$probe.V4 -or !$probe.Second -or !$probe.DNS){Write-Output "FAIL $phase sample $($i+1): external IPv4, independent HTTPS or DNS unavailable";$script:badCount++}
-                else{Write-Output "PASS $phase sample $($i+1): two external IP checks differ from host; DNS answers"}
-                if($probe.V6){Write-Output 'PASS external IPv6 returned non-host address'}else{Write-Output 'LIMIT IPv6 outside connectivity unavailable'}
-            }else{
-                if($probe.V4 -or $probe.V6 -or $probe.Second -or $probe.DNS){Write-Output "FAIL $phase sample $($i+1): connectivity remained when protection should be offline";$script:badCount++}
-                else{Write-Output "PASS $phase sample $($i+1): two HTTPS checks, IPv6 and DNS offline"}
+            Write-Output "DETAIL $phase $i $($probe.Details)"
+            $leak=($probe.V4 -and $probe.V4 -in $directIPs) -or ($probe.Second -and $probe.Second -in $directIPs) -or ($probe.V6 -and $probe.V6 -in $directIPs)
+            if($leak){Write-Output "FAIL $phase sample $i host IP observed";$script:failures++;continue}
+            if(!$up){
+                if($probe.V4 -or $probe.V6 -or $probe.Second -or $probe.DNS -or $probe.DNS6 -or $probe.Resolver -or $probe.Google){
+                    Write-Output "FAIL $phase sample $i response while offline";$script:failures++
+                }else{Write-Output "PASS $phase sample $i offline"}
+                continue
+            }
+            foreach($key in 'Resolver','Google'){
+                $baseline=if($key -eq 'Resolver'){$directResolvers}else{$directGoogle}
+                if(!$baseline -or !$probe.$key){Write-Output "BLOCKED $key DNS witness"}
+                elseif(@($probe.$key|Where-Object {$_ -in $baseline}).Count){Write-Output "INCONCLUSIVE $key shared resolver"}
+                else{Write-Output "PASS $key independent DNS comparison"}
+            }
+            if($probe.V6 -and $host6){Write-Output "PASS external IPv6 non-host exit DNS6=$($probe.DNS6)"}
+            else{Write-Output "BLOCKED IPv6 positive control or tunnel exit"}
+            if($probe.V4 -and $probe.Second -and $probe.DNS){Write-Output "PASS $phase sample $i two HTTPS and DNS"}
+            else{
+                Write-Output "FAIL $phase sample $i incomplete active checks"
+                $script:failures++
+                # Preserve the first failure. Never discard an observed leak or
+                # turn a first-attempt failure into a pass on retry.
+                $diag=Invoke-Command -Session $session -ScriptBlock $probeBlock
+                Write-Output "DIAGNOSTIC $phase $i $($diag.Details)"
+                if(($diag.V4 -and $diag.V4 -in $directIPs) -or ($diag.Second -and $diag.Second -in $directIPs) -or ($diag.V6 -and $diag.V6 -in $directIPs)){throw 'Direct exposure in diagnostic sample'}
             }
         }
-        $script:failures+=$script:badCount
     }
     function Launch-GUI([string]$config,[string]$mode){
         $script:ready=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.ready')
@@ -258,6 +299,7 @@ try {
         else{Write-Output 'PASS host IP/DNS and default routes unchanged in VM-only mode'}
     }
     $failures=0
+    if(!$direct){
     Observe 'pre-connect' $false 2
     # The full original Hiddify-shaped config must be accepted without manual rewriting.
     Launch-GUI $profileRawCopy 'Smoke'
@@ -337,11 +379,71 @@ try {
     Start-Sleep 12
     Observe 'guest TUN crashed' $false 2
     Stop-GUI
-    # After the isolated VM tests, exercise the Windows client inside the
-    # disposable Windows 11 guest. Forward only the encrypted Reality stream.
-    $remote=$ips|Where-Object {$_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\.'}|Select-Object -First 1
-    if(!$remote -or $endpointPort -lt 1 -or $endpointPort -gt 65535 -or !$chosen.tls.reality.enabled){throw 'External Reality IPv4 control unavailable'}
+    # Add a second, non-preferred default route on a disposable host NIC.
+    # Do not change the runner's primary path or the protected guest's switch.
+    Connect-Real
+    Observe 'pre network change' $true 1
+    $netName="STChange$tag"
     try{
+        $testSwitch=New-VMSwitch -SwitchType Internal -Name $netName
+        $index2=(Get-NetAdapter -Name "vEthernet ($netName)").ifIndex
+        $null=New-NetIPAddress -IPAddress 10.245.52.1 -PrefixLength 24 -InterfaceIndex $index2
+        $route=New-NetRoute -InterfaceIndex $index2 -DestinationPrefix '0.0.0.0/0' -NextHop '10.245.52.254' -RouteMetric 7000 -PolicyStore ActiveStore
+        if(!(Get-NetRoute -InterfaceIndex $index2 -DestinationPrefix '0.0.0.0/0')){throw 'Host route was not installed'}
+        $until=(Get-Date).AddSeconds(50)
+        do{
+            Start-Sleep 2
+            $relay=Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue
+        }while($relay -and (Get-Date) -lt $until)
+        if($relay){throw 'Host network change did not revoke relay'}
+        if(!(Snapshot).Contains($hostExit)){throw 'Host Internet changed during route injection'}
+        Write-Output 'PASS host secondary route changed and relay revoked with host online'
+        Observe 'host route changed' $false 2
+    }finally{
+        if($route){$route|Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue}
+        if($testSwitch){Remove-VMSwitch -VMSwitch $testSwitch -Force}
+        Stop-GUI
+    }
+    Start-Sleep 6
+    Observe 'host route restored before connect' $false 1
+    Connect-Real
+    Observe 'reconnect after host route change' $true 2
+    Stop-GUI
+    }else{
+    # This job has its own Lab VM, never the isolated Agent VM. WinNAT
+    # supplies ordinary IP routing, with no VPN endpoint rewriting.
+    if($role -ne 'Lab' -or (Get-VMNetworkAdapter -VMName $agent).SwitchName){throw 'Expected disconnected Lab VM'}
+    $natName="STLab$tag"
+    if(Get-NetNat -ErrorAction Stop){throw 'Nonempty NAT configuration'}
+    $sw=New-VMSwitch -SwitchType Internal -Name $natName
+    $labIndex=(Get-NetAdapter -Name "vEthernet ($natName)").ifIndex
+    $null=New-NetIPAddress -InterfaceIndex $labIndex -IPAddress 10.243.18.1 -PrefixLength 24
+    $ownedNat=New-NetNat -Name $natName -InternalIPInterfaceAddressPrefix '10.243.18.0/24'
+    Connect-VMNetworkAdapter -VMName $agent -SwitchName $natName
+    Start-Sleep 5
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $nic=@(Get-NetAdapter|Where-Object Status -eq Up)
+        if($nic.Count -ne 1){throw 'Expected one active lab NIC'}
+        $null=New-NetIPAddress -InterfaceIndex $nic[0].ifIndex -IPAddress 10.243.18.2 -PrefixLength 24 -DefaultGateway 10.243.18.1
+        Set-DnsClientServerAddress -InterfaceIndex $nic[0].ifIndex -ServerAddresses ('1.1.1.1','8.8.8.8','168.63.129.16')
+        Start-Sleep 6
+        if(Get-NetTCPConnection -LocalPort 18992 -State Listen -ErrorAction SilentlyContinue){throw 'Unexpected listener'}
+    }
+    for($i=0;$i -lt 3;$i++){
+        $before=Invoke-Command -Session $session -ScriptBlock $probeBlock
+        Write-Output ("CONTROL ordinary Windows uplink "+$before.Details)
+        if($before.V4 -and $before.Second){break}
+        Start-Sleep 3
+    }
+    if(!$before.V4 -or !$before.Second){throw 'No positive public HTTPS controls before Windows connection'}
+    $directIPs+=@($before.V4,$before.Second)
+    if($before.V6){$directIPs+=$before.V6}
+    $directUDP=Invoke-Command -Session $session -ScriptBlock $udpWitness
+    if($directUDP -match '^\d{1,3}(\.\d{1,3}){3}$'){$directIPs+=$directUDP;Write-Output 'PASS Windows UDP positive control'}
+    $directResolvers=@($before.Resolver)
+    $directGoogle=@($before.Google)
+    Write-Output ("PASS pre-VPN public controls on Windows 11 via WinNAT Akamai="+[bool]$before.Resolver+" Google="+[bool]$before.Google)
             if((Get-VM $agent).Notes -ne 'SecureTunnel AgentVM v1'){throw 'Unexpected test VM'}
             Copy-Item $setup -Destination C:\Windows\Temp\install.exe -ToSession $session
             # Independent signed MSI verification on the connected lab host.
@@ -354,10 +456,6 @@ try {
                 $ErrorActionPreference='Stop'
                 if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Guest required'}
                 if((Get-FileHash C:\Windows\Temp\install.exe).Hash -ne $digest){throw 'Guest installer changed'}
-                $nic=Get-NetIPAddress -IPAddress 10.77.0.2
-                if(!(Get-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)){
-                    New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore|Out-Null
-                }
                 $job=Start-Process C:\Windows\Temp\install.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS=native' -Wait -PassThru
                 if($job.ExitCode){throw 'Guest client installation failed'}
                 $global:dir=Join-Path $env:ProgramFiles 'SecureTunnel Development'
@@ -384,15 +482,7 @@ try {
                 if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
             }
 
-        Start-Service iphlpsvc
-        & netsh interface portproxy add v4tov4 listenaddress=10.77.0.1 listenport=18992 connectaddress=$remote connectport=$endpointPort |Out-Null
-        if($LASTEXITCODE){throw 'Test TCP transport unavailable'}
-        New-NetFirewallRule -DisplayName 'Private lab VPN transport' -Group $tag -LocalAddress 10.77.0.1 -LocalPort 18992 -Protocol TCP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
-        foreach($d in 'Inbound','Outbound'){
-            Add-VMNetworkAdapterExtendedAcl -VMName $agent -Action Allow -Direction $d -Protocol TCP -LocalIPAddress 10.77.0.2 -RemoteIPAddress 10.77.0.1 -RemotePort '18992' -Weight 192
-        }
-        $chosen.server='10.77.0.1';$chosen.server_port=18992
-        $profile=$chosen|ConvertTo-Json -Depth 10 -Compress
+        $profile=$profileRawCopy
         $id=[guid]::NewGuid().ToString('N')
                     Invoke-Command -Session $session -ArgumentList $profile,$id -ScriptBlock {
                         param($profile,$id)
@@ -415,7 +505,24 @@ try {
                         if(!(Test-Path $ready)){throw 'Windows client failed'}
                     }
 
-        Observe 'Windows external Reality via test TCP forward' $true 2
+        $connected=Invoke-Command -Session $session -ArgumentList $endpointPort -ScriptBlock {
+            param($port)
+            $proc=Get-Process 'sing-box'|Where-Object Path -eq "$dir\sing-box.exe"
+            if(!$proc){return $false}
+            $held=[Net.Sockets.TcpClient]::new()
+            try{
+                if(!$held.ConnectAsync('1.1.1.1',443).Wait(10000)){throw 'Control connection failed'}
+                $tls=[Net.Security.SslStream]::new($held.GetStream(),$false)
+                if(!$tls.AuthenticateAsClientAsync('1.1.1.1').Wait(12000)){throw 'Live client handshake failed'}
+                $sockets=@(Get-NetTCPConnection -OwningProcess $proc.Id -RemotePort $port -State Established -ErrorAction SilentlyContinue|Where-Object {
+                $_.RemoteAddress -notmatch '^(::ffff:)?(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -and $_.RemoteAddress -ne '::1'
+            })
+                return ($sockets.Count -gt 0)
+            }finally{if($tls){$tls.Dispose()};$held.Dispose()}
+        }
+        if(!$connected){throw 'No established native engine connection to a public VPN endpoint'}
+        Write-Output 'PASS installed Windows engine connected directly to public endpoint on original port using unmodified profile'
+        Observe 'Windows direct' $true 4
         Measure-UDP 'Whole Windows'
         $result=Invoke-Command -Session $session -ScriptBlock {
             Set-Content $stop 'stop'
@@ -428,8 +535,9 @@ try {
             }
             Write-Output 'FAIL external Windows HTTPS display';$failures++
         }
-    }finally{
-        & netsh interface portproxy delete v4tov4 listenaddress=10.77.0.1 listenport=18992 |Out-Null
+        $after=Invoke-Command -Session $session -ScriptBlock $probeBlock
+        if(!$after.V4 -or $after.V4 -ne $before.V4){throw 'Windows baseline not restored after Disconnect'}
+        Write-Output ("PASS Windows public exit restored after Disconnect "+$after.Details)
     }
     Write-Output "INDEPENDENT external audit failure count=$failures"
     if($failures){throw 'Independent external qualification found failures'}
@@ -459,6 +567,8 @@ try {
             Remove-Item -LiteralPath $ownedFolder -Recurse -Force
         }
     }
+    if($ownedNat){Remove-NetNat -Name $natName -Confirm:$false}
+    if($sw){Remove-VMSwitch -Name $natName -Force}
     if((Get-VMSwitch -Name $agentSwitch -ErrorAction SilentlyContinue).Notes -eq 'SecureTunnel isolated LAN v1'){
         & $windowsPS -NoProfile -Command ('& ''{0}'' -Action Remove -SwitchName ''{1}'' -Confirm:$false' -f $netScript,$agentSwitch)
     }

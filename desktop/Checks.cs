@@ -14,7 +14,7 @@ public partial class MainWindow
     private async void CheckHostExit(string engine,ulong generation){
         if(hostEpoch==generation && DateTime.UtcNow<nextCheck)return;
         long check=++checkSequence;string failure="probe";
-        hostEpoch=generation;nextCheck=DateTime.UtcNow.AddSeconds(35);
+        hostEpoch=generation;nextCheck=DateTime.UtcNow.AddSeconds(22);
         HostExit.Text="Checking the Windows tunnel…";
         try{
             var info=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"SecureTunnel.Profiles.exe")){
@@ -25,9 +25,9 @@ public partial class MainWindow
             try{await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(12));}
             finally{if(!p.HasExited)p.Kill();}
             var code=await p.StandardError.ReadToEndAsync();
-            if(code is "adapter" or "roots" or "route" or "certificate" or "timeout" or "transport" or "http" or "body")failure=code;
+            if(code is "adapter" or "roots" or "route" or "certificate" or "timeout" or "transport" or "http" or "body" or "dns")failure=code;
             if(p.ExitCode!=0||!IPAddress.TryParse(await p.StandardOutput.ReadToEndAsync(),out var ip))throw new IOException();
-            if(check==checkSequence&&hostEpoch==generation)HostExit.Text="Windows tunnel HTTPS exit · "+ip;
+            if(check==checkSequence&&hostEpoch==generation)HostExit.Text="Windows tunnel DNS checked · HTTPS exit · "+ip;
         }catch{if(check==checkSequence&&hostEpoch==generation){
             nextCheck=DateTime.UtcNow.AddSeconds(3);
             HostExit.Text=$"Windows exit unverified · {failure} · retrying";

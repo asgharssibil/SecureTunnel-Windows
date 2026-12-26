@@ -70,6 +70,7 @@ class Program {
     if(host){
      await Until(()=>status.Text.Contains("Tunnel route ready")||status.Text.Contains("stopped")||status.Text.Contains("Error"),75);
      if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
+     await Until(()=>Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"),45);
     }else{
      await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out"),190);
      if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}
@@ -77,7 +78,7 @@ class Program {
     Console.WriteLine("PASS installed WPF "+args[3]+" connection");
     File.WriteAllText(args[1],"ready");
     stage="stop";
-    await Until(()=>File.Exists(args[2]),350);
+    await Until(()=>File.Exists(args[2]),700);
     if(host){
      for(int i=0;i<200&&!Find<TextBlock>("HostExit").Text.Contains("HTTPS exit");i++)await Task.Delay(200);
      var result=Find<TextBlock>("HostExit").Text;
