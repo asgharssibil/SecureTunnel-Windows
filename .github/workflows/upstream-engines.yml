@@ -104,7 +104,16 @@ jobs:
           if ((git -C upstream-switch-sing-box rev-parse HEAD) -ne '36c518d82febfc36a2ce65ab5557ab14948e9afa') { throw 'switch engine revision mismatch' }
           Push-Location upstream-switch-sing-box
           $env:CGO_ENABLED = '0'
-          go build -mod=readonly -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
+          Copy-Item ../native/guest/netstack.go.in include/guest.go
+          Copy-Item ../native/guest/netstack_test.go.in include/guest_test.go
+          $registry=Get-Content include/registry.go -Raw
+          if(!$registry.Contains('direct.RegisterOutbound(registry)')){throw 'Missing outbound registry'}
+          $registry.Replace('direct.RegisterOutbound(registry)',"direct.RegisterOutbound(registry)"+[char]10+" registerGuest(registry)") | Set-Content include/registry.go -Encoding utf8NoBOM
+          go mod edit '-require=github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20260814' '-replace=github.com/amnezia-vpn/amneziawg-go/v3=../patched-awg-core' '-require=gvisor.dev/gvisor@v0.0.0-20250503011706-39ed1f5ac29c'
+          if ($LASTEXITCODE) {throw 'Module setup failed'}
+          go test -mod=mod -tags 'with_quic,with_utls,with_gvisor' -count=1 -timeout 2m -v -run '^TestPrivateGuestTransport$' ./include
+          if ($LASTEXITCODE) {throw 'Private gateway peer tests failed'}
+          go build -mod=mod -trimpath -tags 'with_quic,with_utls,with_gvisor' -o ../sing-box.exe ./cmd/sing-box
           if ($LASTEXITCODE -ne 0) { throw 'switch engine build failed' }
           Pop-Location
       - name: Install official signed WireGuard 1.1.1 on ephemeral runner

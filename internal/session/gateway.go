@@ -1,6 +1,9 @@
 package session
 import(
  "encoding/json"
+ "encoding/base64"
+ "encoding/hex"
+ "strconv"
  "errors"
  "net/netip"
  "strings"
@@ -23,20 +26,38 @@ func (p Plan) Gateway(secret,probe string,port int)(string,error){
   out:=input.Outbounds[0]
   if out["tag"]!="proxy"||out["server"]!=p.endpoint.Addr().String()||out["type"]=="direct"{return "",bad}
   cfg["outbounds"]=input.Outbounds
- case "WireGuard":
-  fields:=map[string]string{}
-  for _,line:=range strings.Split(p.config,"\n"){
-   k,v,ok:=strings.Cut(strings.TrimSpace(line),"=");if !ok{continue}
-   fields[strings.ToLower(strings.TrimSpace(k))]=strings.TrimSpace(v)
-  }
-  var addresses,routes []string
-  for _,v:=range strings.Split(fields["address"],","){if _,e:=netip.ParsePrefix(strings.TrimSpace(v));e!=nil{return "",bad};addresses=append(addresses,strings.TrimSpace(v))}
+ case "WireGuard","AmneziaWG":
+  var addresses []string
+  var head,peer strings.Builder
+  mtu:=1280
   full:=false
-  for _,v:=range strings.Split(fields["allowedips"],","){v=strings.TrimSpace(v);if v=="0.0.0.0/0"{full=true};routes=append(routes,v)}
-  if !full{return "",bad}
-  peer:=obj{"address":p.endpoint.Addr().String(),"port":p.endpoint.Port(),"public_key":fields["publickey"],"allowed_ips":routes}
-  if k:=fields["presharedkey"];k!=""{peer["pre_shared_key"]=k}
-  cfg["endpoints"]=[]obj{{"type":"wireguard","tag":"proxy","system":false,"address":addresses,"private_key":fields["privatekey"],"peers":[]obj{peer}}}
+  for _,line:=range strings.Split(p.config,"\n"){
+   line=strings.TrimSpace(line)
+   if strings.HasPrefix(line,"#")||strings.HasPrefix(line,";"){continue}
+   k,v,ok:=strings.Cut(line,"=");if !ok{continue}
+   k=strings.ToLower(strings.TrimSpace(k));v=strings.TrimSpace(v)
+   if strings.ContainsAny(v,"\x00\r\n"){return "",bad}
+   switch k{
+   case "address":
+    for _,x:=range strings.Split(v,","){pr,e:=netip.ParsePrefix(strings.TrimSpace(x));if e!=nil{return "",bad};addresses=append(addresses,pr.Addr().String())}
+   case "mtu":mtu,_=strconv.Atoi(v)
+   case "dns","listenport","endpoint":
+   case "privatekey","publickey","presharedkey":
+    x,e:=base64.StdEncoding.Strict().DecodeString(v);if e!=nil||len(x)!=32{return "",bad}
+    v=hex.EncodeToString(x)
+    if k=="privatekey"{head.WriteString("private_key="+v+"\n")}else if k=="publickey"{head.WriteString("public_key="+v+"\n")}else{peer.WriteString("preshared_key="+v+"\n")}
+   case "persistentkeepalive":
+    if !strings.EqualFold(v,"off"){peer.WriteString("persistent_keepalive_interval="+v+"\n")}
+   case "allowedips":
+    for _,x:=range strings.Split(v,","){x=strings.TrimSpace(x);if x=="0.0.0.0/0"{full=true};peer.WriteString("allowed_ip="+x+"\n")}
+   case "jc","jmin","jmax","s1","s2","s3","s4","h1","h2","h3","h4","i1","i2","i3","i4","i5":
+    if p.target.Engine!="AmneziaWG"{return "",bad}
+    head.WriteString(k+"="+v+"\n")
+   default:return "",bad
+   }
+  }
+  if !full||len(addresses)==0{return "",bad}
+  cfg["outbounds"]=[]obj{{"type":"st-guest","tag":"proxy","addresses":addresses,"mtu":mtu,"policy":head.String()+peer.String()+"endpoint="+p.endpoint.String()+"\n"}}
  default:return "",bad
  }
  b,e:=json.Marshal(cfg);return string(b),e

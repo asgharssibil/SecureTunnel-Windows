@@ -30,7 +30,6 @@ public partial class MainWindow
     }
     private async Task ConnectGuest(ProfileItem p){
         if(guestCancel!=null||busy||profilesBusy||serviceBusy||serviceState!="Disconnected")return;
-        if(p.Protocol=="AmneziaWG"){GuestState.Text="AmneziaWG VM transport unavailable. No host tunnel started.";return;}
         string name=VmName.Text.Trim();
         if(!Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")){GuestState.Text="Check the VM name.";return;}
         var lifetime=new CancellationTokenSource();

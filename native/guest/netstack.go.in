@@ -1,0 +1,49 @@
+package include
+
+import (
+ "context"
+ "errors"
+ "net"
+ "net/netip"
+ "github.com/amnezia-vpn/amneziawg-go/v3/conn"
+ "github.com/amnezia-vpn/amneziawg-go/v3/device"
+ "github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
+ "github.com/sagernet/sing-box/adapter"
+ "github.com/sagernet/sing-box/adapter/outbound"
+ "github.com/sagernet/sing-box/log"
+ M "github.com/sagernet/sing/common/metadata"
+)
+
+type guestOptions struct{
+ Addresses []netip.Addr `json:"addresses"`
+ MTU int `json:"mtu"`
+ Policy string `json:"policy"`
+}
+type guestTunnel struct{
+ outbound.Adapter
+ stack *netstack.Net
+ dev *device.Device
+}
+var errGuest=errors.New("isolated tunnel unavailable")
+func registerGuest(registry *outbound.Registry){
+ outbound.Register[guestOptions](registry,"st-guest",newGuest)
+}
+func newGuest(_ context.Context,_ adapter.Router,_ log.ContextLogger, tag string,o guestOptions)(adapter.Outbound,error){
+ if len(o.Addresses)==0||o.MTU<576||o.MTU>9000||len(o.Policy)>65536{return nil,errGuest}
+ tun,stack,e:=netstack.CreateNetTUN(o.Addresses,nil,o.MTU);if e!=nil{return nil,errGuest}
+ dev:=device.NewDevice(tun,conn.NewStdNetBind(),device.NewLogger(device.LogLevelSilent,""))
+ if e=dev.IpcSet(o.Policy);e!=nil{dev.Close();return nil,errGuest}
+ if e=dev.Up();e!=nil{dev.Close();return nil,errGuest}
+ return &guestTunnel{outbound.NewAdapter("st-guest",tag,[]string{"tcp","udp"},nil),stack,dev},nil
+}
+func(g *guestTunnel) Close()error{g.dev.Close();return nil}
+func(g *guestTunnel) DialContext(ctx context.Context,network string,d M.Socksaddr)(net.Conn,error){
+ if !d.Addr.IsValid()||d.Port==0{return nil,errGuest}
+ return g.stack.DialContext(ctx,network,netip.AddrPortFrom(d.Addr,d.Port).String())
+}
+func(g *guestTunnel) ListenPacket(ctx context.Context,d M.Socksaddr)(net.PacketConn,error){
+ if ctx.Err()!=nil||!d.Addr.IsValid(){return nil,errGuest}
+ local:=netip.IPv4Unspecified()
+ if d.Addr.Is6(){local=netip.IPv6Unspecified()}
+ return g.stack.ListenUDPAddrPort(netip.AddrPortFrom(local,0))
+}

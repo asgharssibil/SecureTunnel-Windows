@@ -1,0 +1,52 @@
+package include
+import(
+ "context"
+ "crypto/ecdh"
+ "crypto/rand"
+ "encoding/hex"
+ "fmt"
+ "io"
+ "net"
+ "net/netip"
+ "testing"
+ "time"
+ M "github.com/sagernet/sing/common/metadata"
+)
+func TestPrivateGuestTransport(t *testing.T){
+ for _,awg:=range []bool{false,true}{
+  name:="WireGuard";options:=""
+  if awg{name="AmneziaWG";options="jc=3\njmin=50\njmax=100\n"}
+  t.Run(name,func(t *testing.T){
+   a,e:=ecdh.X25519().GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
+   b,e:=ecdh.X25519().GenerateKey(rand.Reader);if e!=nil{t.Fatal(e)}
+   socket,e:=net.ListenUDP("udp4",&net.UDPAddr{IP:net.IPv4(127,0,0,1)});if e!=nil{t.Fatal(e)}
+   port:=socket.LocalAddr().(*net.UDPAddr).Port;socket.Close()
+   makeSide:=func(local,remote string,key,peer *ecdh.PrivateKey,server bool)*guestTunnel{
+    o:=guestOptions{Addresses:[]netip.Addr{netip.MustParseAddr(local)},MTU:1280}
+    o.Policy="private_key="+hex.EncodeToString(key.Bytes())+"\n"+options
+    if server{o.Policy+=fmt.Sprintf("listen_port=%d\n",port)}
+    o.Policy+="public_key="+hex.EncodeToString(peer.PublicKey().Bytes())+"\nallowed_ip="+remote+"/32\n"
+    if !server{o.Policy+=fmt.Sprintf("endpoint=127.0.0.1:%d\n",port)}
+    out,e:=newGuest(context.Background(),nil,nil,"proxy",o);if e!=nil{t.Fatal(e)}
+    g:=out.(*guestTunnel);t.Cleanup(func(){g.Close()});return g
+   }
+   server:=makeSide("198.18.6.1","198.18.6.2",a,b,true)
+   client:=makeSide("198.18.6.2","198.18.6.1",b,a,false)
+   addr:=netip.MustParseAddrPort("198.18.6.1:8899")
+   dst:=M.Socksaddr{Addr:addr.Addr(),Port:addr.Port()}
+   listener,e:=server.stack.ListenTCPAddrPort(addr);if e!=nil{t.Fatal(e)};defer listener.Close()
+   go func(){c,e:=listener.Accept();if e==nil{defer c.Close();io.Copy(c,c)}}()
+   udp,e:=server.stack.ListenUDPAddrPort(addr);if e!=nil{t.Fatal(e)};defer udp.Close()
+   go func(){var b [64]byte;n,r,e:=udp.ReadFrom(b[:]);if e==nil{udp.WriteTo(b[:n],r)}}()
+   for _,proto:=range []string{"tcp","udp"}{
+    ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
+    c,e:=client.DialContext(ctx,proto,dst);cancel();if e!=nil{t.Fatal(e)}
+    c.SetDeadline(time.Now().Add(5*time.Second))
+    if _,e=c.Write([]byte("test"));e!=nil{t.Fatal(e)}
+    var data [4]byte
+    if _,e=io.ReadFull(c,data[:]);e!=nil||string(data[:])!="test"{t.Fatal("payload error",e)}
+    c.Close();t.Log("PASS isolated peer transfer",proto)
+   }
+  })
+ }
+}
