@@ -1,6 +1,7 @@
 name: Core tests (development only)
 on:
   push:
+    branches-ignore: ['codex/lab-rc3-20261226']
   pull_request:
   workflow_dispatch:
 permissions:

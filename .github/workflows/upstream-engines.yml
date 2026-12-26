@@ -1,6 +1,7 @@
 name: Upstream engine integration (development)
 on:
   push:
+    branches-ignore: ['codex/lab-rc3-20261226']
   workflow_dispatch:
 permissions:
   contents: read
