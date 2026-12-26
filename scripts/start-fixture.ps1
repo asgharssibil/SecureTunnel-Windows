@@ -26,7 +26,8 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable CI only'}
         outbounds=@(@{type='direct';tag='direct'})
         route=@{rules=@(
             @{ip_cidr=@('198.18.11.7/32','2001:db8:7::1/128');port=18081;action='route';outbound='direct';override_address='127.0.0.1'},
-            @{ip_cidr=@('1.1.1.1/32');port=@(443,53);network='tcp';action='route';outbound='direct'},
+            @{ip_cidr=@('1.1.1.1/32');port=53;action='route';outbound='direct';override_address='127.0.0.1';override_port=18053},
+            @{ip_cidr=@('1.1.1.1/32');port=443;network='tcp';action='route';outbound='direct'},
             @{action='reject'}
         )}
     }

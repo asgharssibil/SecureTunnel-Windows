@@ -128,6 +128,10 @@ try {
         Write-Output 'PASS guest offline before Connect'
     }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
+    $dnsPeer=Start-Tool $fixture 'dns' $work
+    # Keep a listener open behind the VM ACL so the negative test cannot
+    # pass merely because there was no TCP service listening on this port.
+    New-NetFirewallRule -DisplayName 'Lab denial witness' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol TCP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
     $echoJob=Start-Job -ScriptBlock {
         $s=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,18081)
         $s.Start()
@@ -158,6 +162,7 @@ try {
     }
     Start-Sleep 4
     Test-Fixture
+    if($dnsPeer.HasExited){throw "DNS test responder failed"}
     if($echoJob.State -ne 'Running' -or $udpJob.State -ne 'Running'){throw "Echo state TCP=$($echoJob.State), UDP=$($udpJob.State)"}
     $testTraffic={
         $ErrorActionPreference='Stop'
@@ -190,8 +195,8 @@ try {
             }
         }
         Clear-DnsClientCache
-        $dns=Resolve-DnsName example.com -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
-        if($dns|Where-Object {$_.IPAddress}){$count++;Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS'}
+        $dns=Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
+        if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){$count++;Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS'}
         if($count -ne 5){throw 'Transfer or DNS failed'}
     }
     $failed=@()
@@ -285,6 +290,7 @@ try {
                         $worker=Get-Process -Id $proc
                         if($worker.Path -ne $engine){throw 'Unexpected engine'}
                         $worker.Kill()
+                        Write-Output 'Injected termination of the verified guest relay'
                         Start-Sleep 7
                     }
                     Set-Content $stop 'done'
@@ -293,6 +299,8 @@ try {
                     if($ui.ExitCode -and $ui.StandardError.ReadToEnd().Contains("Unhandled exception")){Write-Output 'FAIL WPF unhandled exception'}
                     if($ui.ExitCode){$failed+="$scope-$kind-UI"}
                     Start-Sleep 5
+                    Test-Fixture
+                    if(!(Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue)){throw 'Missing denial witness'}
                     Invoke-Command -Session $session -ScriptBlock {
                         $ErrorActionPreference='Stop'
                         if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Disposable VM required'}
@@ -308,7 +316,9 @@ try {
                                     if($c.Connected){throw "Direct access to $test"}
                                 }finally{$c.Dispose()}
                             }
-                            Write-Output 'PASS direct TCP denied with admin firewall, DNS, route changes'
+                            Clear-DnsClientCache
+                            if(Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS answered after disconnect'}
+                            Write-Output 'PASS direct TCP denied and test DNS offline with admin firewall, DNS, route changes'
                         }finally{
                             if($route){$route|Remove-NetRoute -Confirm:$false}
                             Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
@@ -336,6 +346,7 @@ try {
 } finally {
     if($ui -and !$ui.HasExited){$ui.Kill()}
     if($native -and !$native.HasExited){$native.Kill()}
+    if($dnsPeer -and !$dnsPeer.HasExited){$dnsPeer.Kill()}
     if($udpJob){Stop-Job $udpJob;Remove-Job $udpJob}
     Get-NetFirewallRule -Group $tag -ErrorAction SilentlyContinue|Remove-NetFirewallRule
     if(Test-Path $root){Remove-Item "$root\GuestWindow.*" -Force -ErrorAction SilentlyContinue}

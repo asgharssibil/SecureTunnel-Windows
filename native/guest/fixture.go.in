@@ -5,6 +5,9 @@ import (
  "crypto/ecdh"
  "crypto/rand"
  "encoding/base64"
+ "encoding/binary"
+ "strings"
+ "golang.org/x/net/dns/dnsmessage"
  "encoding/hex"
  "fmt"
  "io"
@@ -26,8 +29,40 @@ func serve(c net.Conn,dest string){
  upstream.SetDeadline(time.Now().Add(25*time.Second))
  go io.Copy(upstream,c);io.Copy(c,upstream)
 }
+// A name reserved for this lab, deliberately unresolvable by public resolvers.
+// Only the test peer can issue the expected reply.
+func answer(query []byte)[]byte{
+ var q dnsmessage.Message
+ if q.Unpack(query)!=nil||q.Response||len(q.Questions)!=1{return nil}
+ name:=q.Questions[0].Name
+ if !strings.EqualFold(name.String(),"tunnel-only.test.")||q.Questions[0].Type!=dnsmessage.TypeA{return nil}
+ m:=dnsmessage.Message{Header:dnsmessage.Header{ID:q.ID,Response:true,Authoritative:true,RecursionAvailable:true,RecursionDesired:q.RecursionDesired},Questions:q.Questions}
+ m.Answers=[]dnsmessage.Resource{{Header:dnsmessage.ResourceHeader{Name:name,Class:dnsmessage.ClassINET,Type:dnsmessage.TypeA,TTL:1},Body:&dnsmessage.AResource{A:[4]byte{198,18,11,7}}}}
+ b,_:=m.Pack()
+ return b
+}
+func dnsTCP(c net.Conn){
+ defer c.Close()
+ c.SetDeadline(time.Now().Add(10*time.Second))
+ var size uint16
+ if binary.Read(c,binary.BigEndian,&size)!=nil||size>4096{return}
+ b:=make([]byte,size)
+ if _,e:=io.ReadFull(c,b);e!=nil{return}
+ if r:=answer(b);len(r)>0{binary.Write(c,binary.BigEndian,uint16(len(r)));c.Write(r)}
+}
+func dnsServer(l net.Listener,u net.PacketConn){
+ go func(){for{c,e:=l.Accept();if e!=nil{return};go dnsTCP(c)}}()
+ go func(){var b [4096]byte;for{n,p,e:=u.ReadFrom(b[:]);if e!=nil{return};if r:=answer(b[:n]);len(r)>0{u.WriteTo(r,p)}}}()
+}
 func main(){
  if os.Getenv("RUNNER_ENVIRONMENT")!="github-hosted"||len(os.Args)!=2{return}
+ if os.Args[1]=="dns"{
+  l,e:=net.Listen("tcp4","127.0.0.1:18053");check(e)
+  u,e:=net.ListenPacket("udp4","127.0.0.1:18053");check(e)
+  dnsServer(l,u)
+  io.Copy(io.Discard,os.Stdin)
+  return
+ }
  a,e:=ecdh.X25519().GenerateKey(rand.Reader);check(e)
  b,e:=ecdh.X25519().GenerateKey(rand.Reader);check(e)
  addrs:=[]netip.Addr{netip.MustParseAddr("1.1.1.1"),netip.MustParseAddr("198.18.11.7"),netip.MustParseAddr("2001:db8:7::1")}
@@ -41,6 +76,11 @@ func main(){
  for _,addr:=range []string{"1.1.1.1:443","1.1.1.1:53","198.18.11.7:18081","[2001:db8:7::1]:18081"}{
   ap:=netip.MustParseAddrPort(addr)
   l,e:=stack.ListenTCPAddrPort(ap);check(e)
+  if ap.Port()==53{
+   u,e:=stack.ListenUDPAddrPort(ap);check(e)
+   dnsServer(l,u)
+   continue
+  }
   dest:=addr
   if ap.Port()==18081{
    dest=""
@@ -49,6 +89,6 @@ func main(){
   }
   go func(){for{c,e:=l.Accept();if e!=nil{return};go serve(c,dest)}}()
  }
- fmt.Printf("[Interface]\nPrivateKey = %s\nAddress = 198.18.6.2/32, fd20:44::2/128\nMTU = 1280\n%s[Peer]\nPublicKey = %s\nEndpoint = 10.77.0.1:18993\nAllowedIPs = 0.0.0.0/0, ::/0\n\n",base64.StdEncoding.EncodeToString(b.Bytes()),cfg,base64.StdEncoding.EncodeToString(a.PublicKey().Bytes()))
+ fmt.Printf("[Interface]\nPrivateKey = %s\nAddress = 198.18.6.2/32, fd20:44::2/128\nMTU = 1280\nDNS = 1.1.1.1\n%s[Peer]\nPublicKey = %s\nEndpoint = 10.77.0.1:18993\nAllowedIPs = 0.0.0.0/0, ::/0\n\n",base64.StdEncoding.EncodeToString(b.Bytes()),cfg,base64.StdEncoding.EncodeToString(a.PublicKey().Bytes()))
  bufio.NewReader(os.Stdin).ReadByte()
 }

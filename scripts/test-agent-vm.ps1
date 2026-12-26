@@ -17,8 +17,8 @@ if ((Get-VM -Name $name -ErrorAction SilentlyContinue) -or (Get-VMSwitch -Name $
 # Generate real, nonbootable test media with the shipped ISO generator.
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($vm,[ref]$tokens,[ref]$errors)
-$generator=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'New-AnswerIso' }
-. ([scriptblock]::Create($generator.Extent.Text))
+$generator=$ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -in 'Protect-SetupFolder','New-AnswerIso' }
+foreach($fn in $generator){. ([scriptblock]::Create($fn.Extent.Text))}
 try {
     New-AnswerIso -Path $iso -AnswerXml '<fixture />' -FirstLogon '# fixture'
     & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -File $vm -Action Create -Role Agent -Name $name -SwitchName $sw -IsoPath $iso -DiskGB 32 -MemoryGB 2 -Force
