@@ -1,6 +1,7 @@
 name: Core tests (development only)
 on:
   push:
+    branches-ignore: ['codex/rc4-dns-origin-1228']
   pull_request:
   workflow_dispatch:
 permissions:

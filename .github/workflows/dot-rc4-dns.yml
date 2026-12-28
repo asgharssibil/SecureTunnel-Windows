@@ -1,0 +1,52 @@
+name: Dot RC4 continuous DNS egress capture
+on:
+  push:
+    branches: ['codex/rc4-dns-origin-1228']
+    paths: ['.github/workflows/dot-rc4-dns.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  dns-capture:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      WINDOWS_ONLY: '0'
+      GUEST_RELEASE: '11'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
+      - name: Preflight exact installer, parser, capture capabilities
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha=(Get-FileHash .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash
+          if($sha -ne '92c606f9ceaf697f789e36eacadacdac2d58435018d3709a6969694bee027727'){throw 'RC4 installer changed'}
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/dot-rc4-dns-audit.ps1).Path,[ref]$tokens,[ref]$errors)
+          if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
+          python -m py_compile scripts/dot-dns-capture-check.py
+          if($LASTEXITCODE){throw 'Capture analyzer syntax error'}
+          $null=Get-Command pktmon.exe -ErrorAction Stop
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
+          Write-Host 'PASS exact RC4 installer and test harness preflight'
+      - name: Continuous DNS capture during actual GUI connection, interruption, tamper, reboot and recovery
+        env:
+          DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
+        shell: powershell
+        run: |
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          ./scripts/dot-rc4-dns-audit.ps1
