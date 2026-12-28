@@ -1,0 +1,22 @@
+name: Confirm Windows packet monitor component selection
+on:
+  push:
+    branches: ['codex/rc5-witness-1228']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Identify component schema on an ephemeral Windows host without exporting packet data
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $json = pktmon list --json | Out-String | ConvertFrom-Json
+          $json.PSObject.Properties.Name
+          $json.Components | Select-Object -First 1 | ConvertTo-Json -Depth 4
+          $json.Networking | Select-Object -First 1 | ConvertTo-Json -Depth 3
+          pktmon list --all | Select-Object -First 20
+          pktmon etl2pcap help | Select-Object -First 30
+          exit 0

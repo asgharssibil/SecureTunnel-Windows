@@ -1,6 +1,7 @@
 name: Upstream engine integration (development)
 on:
   push:
+    branches-ignore: ['codex/rc5-witness-1228']
   workflow_dispatch:
 permissions:
   contents: read
