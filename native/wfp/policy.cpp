@@ -291,17 +291,25 @@ GUID BootKey(const GlobalLayeredKeys& k, unsigned index){
  id.Data1 ^= 0x53544200u + index;
  return id;
 }
+GUID LocalTcpKey(const GlobalLayeredKeys& k,unsigned index){
+ GUID id=k.ale.base.base.sublayer;
+ id.Data1 ^= 0x53544c00u + index;
+ return id;
+}
 bool validLayeredKeys(const GlobalLayeredKeys& k){
  if(!validDualKeys(k.ale))return false;
  const GUID boot[]={BootKey(k,0),BootKey(k,1)};
- const GUID* all[27]={&k.ale.base.base.sublayer,&k.ale.base.base.block4,&k.ale.base.base.block6,
+ GUID local[6]{};
+ const GUID* all[33]={&k.ale.base.base.sublayer,&k.ale.base.base.block4,&k.ale.base.base.block6,
   &k.ale.base.base.permit4,&k.ale.base.base.permit6,&k.ale.base.tunnel4,&k.ale.base.tunnel6,&k.ale.udp4,&k.ale.udp6};
  unsigned n=9;all[n++]=&boot[0];all[n++]=&boot[1];
+ for(unsigned i=0;i<6;++i){local[i]=LocalTcpKey(k,i);all[n++]=&local[i];}
  for(const auto& row:k.transport)for(const auto& id:row)all[n++]=&id;
  for(unsigned i=0;i<n;i++){if(!nonzero(*all[i]))return false;for(unsigned j=0;j<i;j++)if(IsEqualGUID(*all[i],*all[j]))return false;}
  return true;
 }
 DWORD DeleteTransport(HANDLE h,const GlobalLayeredKeys& k){
+ for(unsigned i=0;i<6;++i){DWORD e=DeleteOwned(h,k.ale.base.base,LocalTcpKey(k,i));if(e)return e;}
  for(unsigned i=0;i<2;++i){DWORD e=DeleteOwned(h,k.ale.base.base,BootKey(k,i));if(e)return e;}
  for(const auto& row:k.transport)for(const auto& id:row){DWORD e=DeleteOwned(h,k.ale.base.base,id);if(e)return e;}
  return 0;
@@ -358,6 +366,25 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
    e=verify?VerifyExact(s.h,base,key,layer,FWP_ACTION_BLOCK,1,nullptr,0,true,FWPM_FILTER_FLAG_BOOTTIME):
             Add(s.h,base,key,layer,FWP_ACTION_BLOCK,1,nullptr,0,FWPM_FILTER_FLAG_BOOTTIME);
    if(e)return e;
+  }
+  // While the tunnel is committed, allow local TCP IPC such as the
+  // socket pair used by threaded name resolvers. Require both the WFP
+  // loopback flag and an exact loopback peer address. This is not a
+  // bypass for LAN peers or traffic forwarded from a guest interface.
+  const GUID* localLayers[]={&FWPM_LAYER_ALE_AUTH_CONNECT_V4,&FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    &FWPM_LAYER_OUTBOUND_TRANSPORT_V4,&FWPM_LAYER_OUTBOUND_TRANSPORT_V6,
+    &FWPM_LAYER_INBOUND_TRANSPORT_V4,&FWPM_LAYER_INBOUND_TRANSPORT_V6};
+  for(unsigned i=0;i<6;++i){
+   FWPM_FILTER_CONDITION0 c[3]{};
+   c[0].fieldKey=FWPM_CONDITION_FLAGS;c[0].matchType=FWP_MATCH_FLAGS_ALL_SET;
+   c[0].conditionValue.type=FWP_UINT32;c[0].conditionValue.uint32=FWP_CONDITION_FLAG_IS_LOOPBACK;
+   c[1].fieldKey=FWPM_CONDITION_IP_PROTOCOL;c[1].matchType=FWP_MATCH_EQUAL;
+   c[1].conditionValue.type=FWP_UINT8;c[1].conditionValue.uint8=IPPROTO_TCP;
+   c[2].fieldKey=FWPM_CONDITION_IP_REMOTE_ADDRESS;c[2].matchType=FWP_MATCH_EQUAL;
+   FWP_BYTE_ARRAY16 loop6{};loop6.byteArray16[15]=1;
+   if(i%2){c[2].conditionValue.type=FWP_BYTE_ARRAY16_TYPE;c[2].conditionValue.byteArray16=&loop6;}
+   else{c[2].conditionValue.type=FWP_UINT32;c[2].conditionValue.uint32=0x7f000001;}
+   if((e=rule(LocalTcpKey(*layered,i),*localLayers[i],FWP_ACTION_PERMIT,12,c,3,tunnel!=nullptr)))return e;
   }
   // Transport-layer rules also cover packets of already-established flows.
   // Microsoft's layer-specific condition table permits remote IP/port,
@@ -456,6 +483,7 @@ DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys& k){
  };
  for(auto id:ids)if((e=absent(*id)))return e;
  for(unsigned i=0;i<2;++i)if((e=absent(BootKey(k,i))))return e;
+ for(unsigned i=0;i<6;++i)if((e=absent(LocalTcpKey(k,i))))return e;
  for(const auto& row:k.transport)for(const auto& id:row)if((e=absent(id)))return e;
  return tx.Commit();
 }

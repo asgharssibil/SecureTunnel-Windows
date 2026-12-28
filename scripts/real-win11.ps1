@@ -601,6 +601,18 @@ try {
         }
         if(!$connected){throw 'No established native engine connection to a public VPN endpoint'}
         Write-Output 'PASS installed Windows engine connected directly to public endpoint on original port using unmodified profile'
+        if($locked){
+            Invoke-Command -Session $session -ScriptBlock {
+                $tcp=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,0)
+                $tcp.Start()
+                $loop=[Net.Sockets.TcpClient]::new()
+                try{
+                    if(!$loop.ConnectAsync([ipaddress]::Loopback,$tcp.LocalEndpoint.Port).Wait(3000)){throw 'Loopback not available for the DNS client'}
+                    $tcp.AcceptTcpClient().Dispose()
+                    Write-Output 'PASS Windows loopback TCP pair in connected state'
+                }finally{$tcp.Stop();$loop.Dispose()}
+            }
+        }
         Observe 'Windows direct' $true 4
         Measure-UDP 'Whole Windows'
         $result=Invoke-Command -Session $session -ScriptBlock {

@@ -83,6 +83,7 @@ public partial class MainWindow : Window
             if(busy||serviceBusy||!routePreview)return;
         }
         pendingInfo=null;
+        CommandState.Text="Validating profile and network…";
         profilesBusy=true;UpdateControls();
         try{
             var provision=await ProfilesClient.RunAsync("provision",id:p.Id);
@@ -146,7 +147,7 @@ public partial class MainWindow : Window
                     _=>reply.State
                 });
                 ProtectionState.Text=reply.Busy?"Host · applying policy…":globalGuard?(reply.State=="Guarded"?"Host · Windows Kill Switch ON · direct internet blocked":reply.State=="Connected"?"Host · Windows Kill Switch ON · tunnel permitted":"Host · lock requested · filter status unverified"):"Host · Windows Kill Switch OFF";
-                CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"WireGuard requires the bundled signed client.";
+                CommandState.Text=reply.Busy?"Operation in progress...":reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:pendingInfo??"WireGuard requires the bundled signed client.";
                 return;
             }
             CommandState.Text=reply.ErrorCode!=null?(operation=="status"?"Service diagnostic: ":"Service rejected the operation: ")+reply.ErrorCode:reply.Busy?"Operation in progress…":reply.CanConnect?"Service ready.":labConsent&&reply.LabMode?"Isolated lab controls enabled — not a protected user VPN.":"To test connections, select Native VPN preview during setup.";
