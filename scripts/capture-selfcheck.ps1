@@ -24,14 +24,29 @@ $pcap=Join-Path $env:RUNNER_TEMP 'ci-check.pcapng'
     }
 try{
     pktmon.exe filter remove|Out-Null
-    foreach($which in @("$component",'nics')){
+    foreach($kind in 'ip','ports','default','all'){
+        pktmon.exe filter remove|Out-Null
+        $which="$component"
+        if($kind -eq 'ip'){
+            pktmon.exe filter add TestV4 -d IPv4
+            pktmon.exe filter add TestV6 -d IPv6
+        }
+        if($kind -eq 'ports'){
+            pktmon.exe filter add TestDNS -p 53
+            pktmon.exe filter add TestStun -p 3478
+        }
+        if($kind -eq 'all'){$which='nics';pktmon.exe filter add v4 -d IPv4;pktmon.exe filter add v6 -d IPv6}
+        Write-Output "CHOICE $kind"
+
         $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
-        pktmon.exe start --capture --comp $which --type flow --pkt-size 0 --file-name $cap --file-size 16
+        pktmon.exe start --capture --comp $which --type all --pkt-size 0 --file-name $cap --file-size 16
         if($LASTEXITCODE){throw 'Capture failed'}
+        Start-Sleep 2
         Host-DNS-Control '1'
         Start-Sleep 2
         Host-DNS-Control '2'
         Start-Sleep 2
+        pktmon.exe counters
         pktmon.exe stop
         foreach($filter in 'selected','all'){
             $params=@('etl2pcap',$cap,'--out',$pcap)
