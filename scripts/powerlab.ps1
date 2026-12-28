@@ -200,7 +200,7 @@ try {
     }
     Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
     Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
-    Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
+    Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1,.\scripts\rc5-nic.ps1 -Destination $labDir -ToSession $session
     $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT,$external -ScriptBlock {
         param($digest,$ci,$runner,$remoteProfile)
         $env:GITHUB_ACTIONS=$ci
@@ -211,8 +211,18 @@ try {
         Set-ExecutionPolicy Bypass -Scope Process -Force
         . .\inner-reboot.ps1
     }
-    $ready|Where-Object {"$_" -match '^(PASS|FAIL|BLOCKED|Windows guest build|OBSERVED)'}|Write-Host
+    $ready|Where-Object {"$_" -match '^(PASS|FAIL|BLOCKED|Windows guest build|OBSERVED|EVIDENCE|DETAIL|TOTAL|CONTROL)'}|Write-Host
     if($ready -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
+    $token=@($ready|Where-Object {"$_" -match '^MONITOR [a-f0-9]{8}$'})
+    if($token.Count -ne 1){throw 'Missing token'}
+    $path=Join-Path $work 'private.pcapng'
+    try {
+        Copy-Item -FromSession $session -Path 'C:\STPower\uplink.pcapng' -Destination $path
+        & python scripts/rc5-witness.py $path $token[0].Substring(8)
+        if($LASTEXITCODE){throw 'External capture failed or missing controls'}
+    }finally{
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
     Reboot-HostLab
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
