@@ -18,10 +18,12 @@ function Read-Uplinks {
     if(!$paths.Count){throw 'No default network'}
     return ($paths -join ',')
 }
-function Test-Guard {
+function Test-Guard([switch]$Upgrade) {
     if((Read-Uplinks) -ne $script:uplinks){$script:phase='host-network';throw 'Network changed'}
     $net=Join-Path $PSScriptRoot 'Manage-AgentNetwork.ps1'
-    $null=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $net -Action Verify -VMName $VMName -SwitchName AgentLAN
+    $opt=@()
+    if($Upgrade){$opt+='-UpgradeRelay'}
+    $null=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $net -Action Verify -VMName $VMName -SwitchName AgentLAN @opt
     if($LASTEXITCODE -ne 0){throw 'Network preflight'}
     if((Get-VMSwitch AgentLAN).Notes -ne 'SecureTunnel isolated LAN v1'){throw 'Unmanaged switch'}
     if(@(Get-VMNetworkAdapter -All | Where-Object {$_.SwitchName -eq 'AgentLAN' -and !$_.IsManagementOs}).Count -ne 1){throw 'Not a dedicated switch'}
@@ -39,7 +41,7 @@ try {
     $nic=Get-VMNetworkAdapter -VM $vm
     if(@($nic).Count -ne 1){throw 'Unexpected adapter count'}
     if($nic.SwitchName -ne "AgentLAN"){throw "Wrong switch"}
-    Test-Guard
+    Test-Guard -Upgrade
     $phase='guest-sign-in'
     $credPath=Join-Path $env:LOCALAPPDATA ("SecureTunnelWindows\guest-"+$vm.Id+".dpapi")
     if(!(Test-Path -LiteralPath $credPath)){throw 'Automatic setup required'}
@@ -87,6 +89,17 @@ try {
         param($dir,$key)
         $ErrorActionPreference='Stop'
         $nic=Get-NetIPAddress -IPAddress 10.77.0.2
+        # Bring forward a managed RC4 guest with its former public resolver.
+        # These extra guest rules cannot replace the fail-closed Hyper-V ACL.
+        if(@($nic).Count -ne 1){throw 'Ambiguous guest interface'}
+        Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ResetServerAddresses
+        Set-DnsClient -InterfaceIndex $nic.InterfaceIndex -RegisterThisConnectionsAddress $false
+        foreach($proto in 'UDP','TCP'){
+            $title="SecureTunnel underlay DNS $proto"
+            if(!(Get-NetFirewallRule -DisplayName $title -ErrorAction SilentlyContinue|Where-Object {$_.Direction -eq 'Outbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Block'})){
+                New-NetFirewallRule -DisplayName $title -InterfaceAlias $nic.InterfaceAlias -Direction Outbound -Protocol $proto -RemotePort 53 -Action Block -Profile Any|Out-Null
+            }
+        }
         if(!(Get-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)){
             New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore | Out-Null
         }

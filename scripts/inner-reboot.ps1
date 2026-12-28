@@ -201,7 +201,12 @@ try {
         $ui.StandardInput.BaseStream.Close()
         $end=(Get-Date).AddSeconds(240)
         while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-        if(!(Test-Path $ready)){throw 'No fresh verified UI connection'}
+        if(!(Test-Path $ready)){
+            if($ui.HasExited){
+                $ui.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(FAIL VM offline . check [a-zA-Z0-9-]+$|FAIL WPF|Service diagnostic)'}|Write-Host
+            }
+            throw 'No fresh verified UI connection'
+        }
         if($hostLocked){
             $exit=Invoke-Command -Session $session -ScriptBlock {
                 $ip=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 --ssl-no-revoke https://1.1.1.1/cdn-cgi/trace) -match '^ip='

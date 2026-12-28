@@ -40,7 +40,13 @@ try {
     $avail=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.Free -ge 64GB}|Sort-Object Free -Descending)
     Write-Output ("Host capacity: RAM={0:N1}GB, volumes with at least 64GB free={1}" -f ($sys.TotalPhysicalMemory/1GB),$avail.Count)
     if($sys.TotalPhysicalMemory -lt 6GB -or !$avail.Count){throw 'Hosted runner cannot meet Windows 11 guest resource requirements'}
-    $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
+    $first=$setup
+    if($env:ST_LAB_MODE -eq 'upgrade'){
+        $first=(Resolve-Path .\old-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Path
+        if((Get-FileHash $first).Hash -ne '92c606f9ceaf697f789e36eacadacdac2d58435018d3709a6969694bee027727'){throw 'RC4 digest mismatch'}
+        Write-Output 'PASS verified original RC4 for upgrade test'
+    }
+    $p=Start-Process $first -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
     if($p.ExitCode -ne 0){throw 'Original preview installer failed'}
 
     $harness=Join-Path $work 'harness'
@@ -379,6 +385,9 @@ while((Get-Date) -lt $until){
         Host-DNS-Control '1'
         Guest-DNS-Start
         DnsPhase 'before-connect' 15
+        if($env:ST_LAB_MODE -eq 'upgrade'){
+            . (Join-Path $PSScriptRoot 'rc5-upgrade.ps1')
+        }else{
         Connect-Real
         Observe 'connected positive' $true 1
         DnsPhase 'connected' 15
@@ -445,6 +454,7 @@ while((Get-Date) -lt $until){
         Connect-Real
         DnsPhase 'reconnected after guest reboot' 12
         Stop-GUI
+        }
         Host-DNS-Control '2'
         $total=Guest-DNS-Counts
         foreach($row in $total){Write-Output "TOTAL generator mode=$($row.Mode) attempts=$($row.Count)"}

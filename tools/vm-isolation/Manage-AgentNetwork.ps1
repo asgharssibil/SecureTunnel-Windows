@@ -83,7 +83,10 @@ param(
     [int]$ProxyPort = 7890,
 
     [ValidatePattern('^[^\\/:*?"<>|]{1,100}$')]
-    [string]$VMName
+    [string]$VMName,
+
+    # Only the elevated connection preflight may request this migration.
+    [switch]$UpgradeRelay
 )
 
 Set-StrictMode -Version 3.0
@@ -292,6 +295,21 @@ function Invoke-VMSetup {
 
 # ------------------------------------------------------------------ Verify
 
+function Get-RelayBinding {
+    $items=@(Get-NetFirewallRule -PolicyStore ActiveStore -Name $RuleName -ErrorAction Stop)
+    if($items.Count -ne 1){throw 'Expected one active relay rule.'}
+    $r=$items[0]
+    if($r.Group -ne $RuleGroup -or $r.Direction -ne 'Inbound' -or $r.Enabled -ne 'True' -or $r.Action -ne 'Allow'){throw 'Relay rule ownership or state changed.'}
+    $port=$r|Get-NetFirewallPortFilter -ErrorAction Stop
+    $addr=$r|Get-NetFirewallAddressFilter -ErrorAction Stop
+    $iface=$r|Get-NetFirewallInterfaceFilter -ErrorAction Stop
+    if($port.Protocol -notin 'TCP','6' -or ($port.LocalPort -join ',') -ne "$ProxyPort" -or ($port.RemotePort -join ',') -ne 'Any' -or
+       ($addr.LocalAddress -join ',') -notin $HostAddress,"$HostAddress/32" -or ($addr.RemoteAddress -join ',') -notin $VMAddress,"$VMAddress/32" -or
+       ($iface.InterfaceAlias -join ',') -ne $HostAlias){throw 'Relay rule scope changed.'}
+    $app=$r|Get-NetFirewallApplicationFilter -ErrorAction Stop
+    return [Environment]::ExpandEnvironmentVariables([string]$app.Program)
+}
+
 function Invoke-Verify {
     Assert-Inputs
     $r = New-Object 'System.Collections.Generic.List[object]'
@@ -327,8 +345,17 @@ function Invoke-Verify {
     if ($ics -and $ics.Status -eq 'Running') { Add-Result $r 'Internet Connection Sharing' 'WARN' 'service is running; make sure nothing is shared to this switch' }
     else { Add-Result $r 'Internet Connection Sharing' 'PASS' 'not running' }
 
-    $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $RuleName -ErrorAction SilentlyContinue
-    if ($rule -and $rule.Enabled -eq 'True' -and $rule.Action -eq 'Allow') { Add-Result $r 'Proxy allow rule' 'PASS' $RuleName } else { Add-Result $r 'Proxy allow rule' 'FAIL' "Rule $RuleName is missing or disabled" }
+    $migrate=$false
+    try {
+        $binding=Get-RelayBinding
+        $install=Split-Path (Split-Path $PSScriptRoot)
+        $relay=Join-Path $install 'SecureTunnel.Relay.exe'
+        if($binding -ne $relay){
+            if(!$UpgradeRelay -or !$VMName -or $binding -ne (Join-Path $install 'sing-box.exe')){throw 'Wrong relay executable.'}
+            $migrate=$true
+        }
+        Add-Result $r 'Proxy allow rule' 'PASS' $RuleName
+    }catch{Add-Result $r 'Proxy allow rule' 'FAIL' 'Unverified rule owner, application or network scope.'}
 
     $conn = Get-NetConnectionProfile -InterfaceAlias $HostAlias -ErrorAction SilentlyContinue
     if ($conn) {
@@ -362,6 +389,20 @@ function Invoke-Verify {
     Write-Host 'These checks inspect configuration only. They do not prove that the VM cannot reach the internet.'
     Write-Host 'Run the manual checks in docs/VM_ISOLATION.md: stop the VPN, kill the engine, and watch the physical adapter.'
     if ($r | Where-Object { $_.Result -eq 'FAIL' }) { exit 1 }
+    if($migrate){
+        # A previous RC binds this exact application rule to sing-box.exe.
+        # Leave port ACLs, the VM NIC, routing and WFP untouched.
+        Assert-HyperV
+        if($SwitchName -ne 'AgentLAN' -or $sw.Notes -ne 'SecureTunnel isolated LAN v1' -or
+           (Get-VM -Name $VMName).Notes -ne 'SecureTunnel AgentVM v1' -or
+           !(Test-Path -LiteralPath $relay -PathType Leaf) -or
+           (Get-RelayBinding) -ne (Join-Path $install 'sing-box.exe')){throw 'Unmanaged relay migration.'}
+        $local=Get-NetFirewallRule -Name $RuleName -PolicyStore PersistentStore -ErrorAction Stop
+        if($local.Group -ne $RuleGroup){throw 'Missing local rule.'}
+        $local|Set-NetFirewallRule -Program $relay -Confirm:$false -ErrorAction Stop
+        if((Get-RelayBinding) -ne $relay){throw 'Relay migration not confirmed.'}
+        Write-Host 'PASS previous scoped relay rule moved to the dedicated application'
+    }
 }
 
 # ------------------------------------------------------------------ Remove

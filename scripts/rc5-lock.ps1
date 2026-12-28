@@ -18,7 +18,7 @@ function Get-LockStatus {
 function Set-LockUI([string]$mode) {
     Invoke-Command -Session $session -ArgumentList $mode -ScriptBlock {
         param($mode)
-        if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine' -or !(Get-NetIPAddress -IPAddress '10.243.18.2')){throw 'Wrong target'}
+        if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine' -or !(Get-NetIPAddress -AddressFamily IPv4|Where-Object {$_.IPAddress -in '10.243.18.2','10.243.18.3'})){throw 'Wrong target'}
         $path=Join-Path $env:ProgramFiles 'SecureTunnel Development'
         $env:RUNNER_ENVIRONMENT='github-hosted'
         $env:ST_DISPOSABLE_GUEST='1'
@@ -38,6 +38,7 @@ function Check-Blocked([string]$phase) {
 $first=Get-LockStatus
 if($first.globalGuard -or $first.state -ne 'Disconnected'){throw 'Lock not off by default'}
 Write-Output 'PASS Windows Kill Switch off by default with public internet available'
+if($env:ST_LAB_MODE -ne 'link'){
 Set-LockUI LockOn
 Check-Blocked 'before first connect'
 Invoke-Command -Session $session -ScriptBlock {
@@ -69,3 +70,4 @@ if($off.globalGuard -or !$normal.V4 -or $normal.V4 -ne $before.V4){throw 'Unable
 Write-Output 'PASS Windows lock off with original public IP restored'
 Set-LockUI LockOn
 Check-Blocked 'lock re-enabled'
+}

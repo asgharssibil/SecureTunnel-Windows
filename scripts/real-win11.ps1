@@ -5,7 +5,7 @@ Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
 if([string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
-$locked=$env:ST_LAB_MODE -eq 'lock'
+$locked=$env:ST_LAB_MODE -in 'lock','link'
 $direct=$locked -or $env:ST_LAB_MODE -eq 'direct'
 $role=if($direct){'Lab'}else{'Agent'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
@@ -580,6 +580,9 @@ try {
 
     }
         if($locked){. (Join-Path $PSScriptRoot 'rc5-lock.ps1')}
+        if($env:ST_LAB_MODE -eq 'link'){
+            . (Join-Path $PSScriptRoot 'rc5-link.ps1')
+        }else{
         Start-WindowsTunnel
         $connected=Invoke-Command -Session $session -ArgumentList $endpointPort -ScriptBlock {
             param($port)
@@ -625,6 +628,7 @@ try {
             Check-Blocked 'engine crash'
             Invoke-Command -Session $session -ScriptBlock {if(!$client.HasExited){$client.Kill()}}
             Set-LockUI LockOff
+        }
         }
         $after=Invoke-Command -Session $session -ScriptBlock $probeBlock
         if(!$after.V4 -or $after.V4 -ne $before.V4){throw 'Windows baseline not restored after Disconnect'}

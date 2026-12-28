@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         windows: ['11']
-        mode: ['fixture', 'real', 'direct', 'lock', 'strict', 'capture', 'browser', 'power']
+        mode: ['fixture', 'real', 'direct', 'lock', 'strict', 'capture', 'browser', 'power', 'link', 'upgrade']
     env:
       WINDOWS_ONLY: '0'
       GUEST_RELEASE: ${{ matrix.windows }}
@@ -31,6 +31,14 @@ jobs:
         with:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
+      - name: Retrieve the exact RC4 baseline for the upgrade test
+        if: matrix.mode == 'upgrade'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: old-setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
       - name: Fetch peer fixture for disposable guests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -39,7 +47,7 @@ jobs:
       - name: Check Windows installation, GUI, data plane and failure handling
         env:
           ST_LAB_MODE: ${{ matrix.mode }}
-          DOT_RC2_REAL_PROFILE: ${{ (matrix.mode == 'real' || matrix.mode == 'direct' || matrix.mode == 'lock' || matrix.mode == 'capture' || matrix.mode == 'power' || matrix.mode == 'browser') && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          DOT_RC2_REAL_PROFILE: ${{ (matrix.mode == 'real' || matrix.mode == 'direct' || matrix.mode == 'lock' || matrix.mode == 'capture' || matrix.mode == 'power' || matrix.mode == 'link' || matrix.mode == 'upgrade' || matrix.mode == 'browser') && secrets.DOT_RC2_REAL_PROFILE || '' }}
         shell: powershell
         run: |
           # Run in the same Windows PowerShell edition used by the shipped VM script.
@@ -57,6 +65,7 @@ jobs:
             'fixture' { ./scripts/guest-e2e.ps1 }
             'strict' { $env:WINDOWS_ONLY='1'; ./scripts/guest-e2e.ps1 }
             'capture' { ./scripts/rc5-capture.ps1 }
+            'upgrade' { ./scripts/rc5-capture.ps1 }
             'power' { ./scripts/powerlab.ps1 }
             default { ./scripts/real-win11.ps1 }
           }
