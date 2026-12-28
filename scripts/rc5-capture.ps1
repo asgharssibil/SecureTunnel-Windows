@@ -390,14 +390,22 @@ while((Get-Date) -lt $until){
         }
         DnsPhase 'guest administrator tamper' 15
         Invoke-Command -Session $session -ScriptBlock {
-            $nic=Get-NetIPAddress -IPAddress 10.77.0.2
-            $a=New-NetIPAddress -InterfaceIndex $nic.InterfaceIndex -IPAddress 10.77.0.9 -PrefixLength 24 -SkipAsSource $true -PolicyStore ActiveStore
+            $ErrorActionPreference='Stop'
+            $index=(Get-NetIPAddress -IPAddress '10.77.0.2' -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop).InterfaceIndex
+            $null=New-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PrefixLength 24 -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop
+            for($i=0;$i -lt 50;$i++){
+                $a=Get-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+                if($a -and $a.AddressState -eq 'Preferred'){break}
+                Start-Sleep -Milliseconds 400
+            }
+            if(!$a -or $a.AddressState -ne 'Preferred'){throw 'BLOCKED alternative source address not usable'}
+            Write-Output 'EVIDENCE alternate source address Preferred'
             try{
                 $c=[Net.Sockets.TcpClient]::new([Net.IPEndPoint]::new([ipaddress]'10.77.0.9',0))
                 try{try{[void]$c.ConnectAsync('10.77.0.1',7890).Wait(3000)}catch{}
                     if($c.Connected){throw 'FAIL alternate source reached relay'}
                 }finally{$c.Dispose()}
-            }finally{$a|Remove-NetIPAddress -Confirm:$false}
+            }finally{Remove-NetIPAddress -InterfaceIndex $index -IPAddress 10.77.0.9 -PolicyStore ActiveStore -Confirm:$false}
             Write-Output 'PASS alternate source denied while guest firewall disabled'
         }
         Invoke-Command -Session $session -ScriptBlock {
