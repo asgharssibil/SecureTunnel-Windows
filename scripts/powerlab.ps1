@@ -132,6 +132,21 @@ try {
     Add-VMHardDiskDrive -VMName $agent -Path $diskPath
     Start-VM -Name $agent
     Open-Guest
+    function Reboot-HostLab{
+        if((Get-VM -Name $agent).Id -ne $id){throw 'Wrong virtual host'}
+        $old=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
+        Invoke-Command -Session $script:session -ScriptBlock {shutdown.exe /r /t 5 /f}
+        Remove-PSSession $script:session
+        $script:session=$null
+        Start-Sleep 65
+        Open-Guest
+        $new=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
+        if(!$new -or $new -eq $old){throw 'Reboot not established'}
+    }
+    if($env:ST_LAB_MODE -eq 'feature'){
+        . (Join-Path $PSScriptRoot 'rc5-feature.ps1')
+        return
+    }
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
         $os=Get-CimInstance Win32_OperatingSystem
@@ -144,17 +159,6 @@ try {
         $data[0]|Initialize-Disk -PartitionStyle GPT -PassThru|New-Partition -UseMaximumSize -AssignDriveLetter|Format-Volume -FileSystem NTFS -NewFileSystemLabel 'STLabData' -Confirm:$false|Out-Null
         $null=Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All -NoRestart
         Write-Output 'PASS Windows 11 host feature enabled'
-    }
-    function Reboot-HostLab{
-        if((Get-VM -Name $agent).Id -ne $id){throw 'Wrong virtual host'}
-        $old=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
-        Invoke-Command -Session $script:session -ScriptBlock {shutdown.exe /r /t 5 /f}
-        Remove-PSSession $script:session
-        $script:session=$null
-        Start-Sleep 65
-        Open-Guest
-        $new=Invoke-Command -Session $script:session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks}
-        if(!$new -or $new -eq $old){throw 'Reboot not established'}
     }
     Reboot-HostLab
     Invoke-Command -Session $session -ScriptBlock {
