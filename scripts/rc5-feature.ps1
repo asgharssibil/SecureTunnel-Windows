@@ -52,21 +52,58 @@ Invoke-Command -Session $session -ArgumentList $env:RUNNER_ENVIRONMENT -ScriptBl
     Write-Output 'PASS rebooted Windows 11 starts an inner Hyper-V VM and the SecureTunnel service'
     $appRoot=Join-Path $env:ProgramFiles 'SecureTunnel Development'
     # No interactive sign-in on PowerShell Direct. Exercise the validated command explicitly.
-    $p=Start-Process (Join-Path $appRoot 'SecureTunnel.Desktop.exe') -ArgumentList '--resume-vm' -PassThru
-    try {
-        for($i=0;$i -lt 100;$i++){
-            Start-Sleep -Milliseconds 500
-            $p.Refresh()
-            if($p.HasExited){throw 'Desktop exited during resume'}
-            $opened=$p.MainWindowHandle.ToInt64() -ne 0 -and $p.MainWindowTitle -like 'SecureTunnel*' -and $p.Responding
-            if($opened){break}
-        }
-        if(!$opened -or !$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode){throw 'Desktop resume failed'}
-        Write-Output 'PASS installed desktop resume command opened and closed normally after reboot'
-    }finally{if(!$p.HasExited){$p.Kill()};$p.Dispose()}
     $env:RUNNER_ENVIRONMENT=$runner
     Copy-Item 'C:\STFeature\GuestWindow.*' -Destination $appRoot
     & (Join-Path $appRoot 'GuestWindow.exe') --resume-vm x y Feature
     if($LASTEXITCODE){throw 'Resume controls did not verify'}
+    function Test-DesktopWindow([string]$mode) {
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=Join-Path $appRoot 'SecureTunnel.Desktop.exe'
+        $info.WorkingDirectory=$appRoot
+        $info.UseShellExecute=$false
+        if($mode -eq 'Resume'){$info.Arguments='--resume-vm'}
+        $p=[Diagnostics.Process]::Start($info)
+        try {
+            for($i=0;$i -lt 70;$i++){
+                Start-Sleep -Milliseconds 500
+                $p.Refresh()
+                if($p.HasExited){throw "Desktop exited early in $mode"}
+                $handle=$p.MainWindowHandle.ToInt64() -ne 0
+                $title=$p.MainWindowTitle -like 'SecureTunnel*'
+                if($handle -and $title -and $p.Responding){break}
+            }
+            $idle=$p.WaitForInputIdle(10000)
+            Write-Host "EVIDENCE desktop $mode handle=$handle title=$title responding=$($p.Responding) inputIdle=$idle"
+            if(!$idle){throw "No UI message pump in $mode"}
+            if(!$handle){return $false}
+            if(!$title -or !$p.Responding){throw "Unresponsive window in $mode"}
+            if(!$p.CloseMainWindow()){throw "No close request in $mode"}
+            if(!$p.WaitForExit(15000)){throw "Timeout closing $mode"}
+            if($p.ExitCode){throw "Exit failure in $mode"}
+            return $true
+        }finally{if(!$p.HasExited){$p.Kill()};$p.Dispose()}
+    }
+    $normal=Test-DesktopWindow Normal
+    $resume=Test-DesktopWindow Resume
+    if($resume){
+        Write-Output 'PASS installed desktop resume command opened and closed normally after reboot'
+    }elseif($normal){
+        throw 'Normal desktop opened but resume had no window'
+    }else{
+        Write-Output 'BLOCKED desktop handles inaccessible for both normal and resume under PowerShell Direct'
+    }
     Write-Output 'BLOCKED interactive RunOnce invocation and UAC prompt under PowerShell Direct'
 }
+# Outside PowerShell Direct the runner has its own usable desktop.
+$p=Start-Process (Join-Path $root 'SecureTunnel.Desktop.exe') -ArgumentList '--resume-vm' -PassThru
+try {
+    for($i=0;$i -lt 100;$i++){
+        Start-Sleep -Milliseconds 500
+        $p.Refresh()
+        if($p.HasExited){throw 'Desktop exited during resume'}
+        $opened=$p.MainWindowHandle.ToInt64() -ne 0 -and $p.MainWindowTitle -like 'SecureTunnel*' -and $p.Responding
+        if($opened){break}
+    }
+    if(!$opened -or !$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode){throw 'Host desktop resume failed'}
+    Write-Output 'PASS installed desktop resume command opened and closed normally on the Windows Server runner'
+}finally{if(!$p.HasExited){$p.Kill()};$p.Dispose()}
