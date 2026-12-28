@@ -5,7 +5,8 @@ Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
 if([string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
-$direct=$env:ST_LAB_MODE -eq 'direct'
+$locked=$env:ST_LAB_MODE -eq 'lock'
+$direct=$locked -or $env:ST_LAB_MODE -eq 'direct'
 $role=if($direct){'Lab'}else{'Agent'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
 $agent="GuardLab$tag"; $agentSwitch='AgentLAN'
@@ -483,16 +484,18 @@ try {
                 if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
             }
 
+    function Start-WindowsTunnel {
         $profile=$profileRawCopy
         $id=[guid]::NewGuid().ToString('N')
-                    Invoke-Command -Session $session -ArgumentList $profile,$id -ScriptBlock {
-                        param($profile,$id)
+                    Invoke-Command -Session $session -ArgumentList $profile,$id,$locked -ScriptBlock {
+                        param($profile,$id,$isLocked)
                         $ErrorActionPreference='Stop'
                         $global:ready="C:\Windows\Temp\$id.ready"
                         $global:stop="C:\Windows\Temp\$id.stop"
                         $p=[Diagnostics.ProcessStartInfo]::new()
                         $p.FileName="$dir\GuestWindow.exe";$p.WorkingDirectory=$dir
-                        $p.Arguments="test $ready $stop Windows"
+                        $targetMode=if($isLocked){"Locked"}else{"Windows"}
+                        $p.Arguments="test $ready $stop $targetMode"
                         $p.UseShellExecute=$false;$p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
                         $p.CreateNoWindow=$true
                         $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
@@ -503,9 +506,15 @@ try {
                         $client.StandardInput.BaseStream.Close()
                         $end=(Get-Date).AddSeconds(140)
                         while(!$client.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-                        if(!(Test-Path $ready)){throw 'Windows client failed'}
+                        if(!(Test-Path $ready)){
+                            if($client.HasExited){$client.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(PASS WPF|Service diagnostic|FAIL WPF)'}|Write-Host}
+                            throw 'Windows client failed'
+                        }
                     }
 
+    }
+        if($locked){. (Join-Path $PSScriptRoot 'rc5-lock.ps1')}
+        Start-WindowsTunnel
         $connected=Invoke-Command -Session $session -ArgumentList $endpointPort -ScriptBlock {
             param($port)
             $proc=Get-Process 'sing-box'|Where-Object Path -eq "$dir\sing-box.exe"
@@ -535,6 +544,21 @@ try {
                 if($result -match "unverified . $code "){Write-Output "FAIL external HTTPS stage $code"}
             }
             Write-Output 'FAIL external Windows HTTPS display';$failures++
+        }
+        if($locked){
+            Check-Blocked 'Disconnect retained strict policy'
+            Invoke-Command -Session $session -ScriptBlock {Remove-Item "$env:LOCALAPPDATA\SecureTunnelWindows\profiles.dpapi" -ErrorAction Stop}
+            Start-WindowsTunnel
+            Observe 'strict reconnect' $true 2
+            Invoke-Command -Session $session -ScriptBlock {
+                $worker=Get-Process 'sing-box'|Where-Object Path -eq "$dir\sing-box.exe"
+                if(!$worker){throw 'No engine'}
+                $worker.Kill()
+                Start-Sleep 6
+            }
+            Check-Blocked 'engine crash'
+            Invoke-Command -Session $session -ScriptBlock {if(!$client.HasExited){$client.Kill()}}
+            Set-LockUI LockOff
         }
         $after=Invoke-Command -Session $session -ScriptBlock $probeBlock
         if(!$after.V4 -or $after.V4 -ne $before.V4){throw 'Windows baseline not restored after Disconnect'}

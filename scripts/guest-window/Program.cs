@@ -15,7 +15,9 @@ class Program {
    EvaluationMedia.Download(args[0]).GetAwaiter().GetResult();
    Console.WriteLine("PASS installed Windows 11 downloader and ISO SHA256");return 0;
   }
-  bool host=args[3]=="Windows";
+  bool toggle=args[3] is "LockOn" or "LockOff";
+  bool locked=args[3]=="Locked";
+  bool host=args[3]=="Windows"||locked||toggle;
   if(host&&Environment.GetEnvironmentVariable("ST_DISPOSABLE_GUEST")!="1"){Console.WriteLine("FAIL disposable guest check");return 2;}
 
   Console.WriteLine("WPF startup "+args[3]);
@@ -31,6 +33,26 @@ class Program {
    var stage="startup";
    try{
     await Until(()=>Find<TextBlock>("ProfilesStatus").Text.StartsWith("Saved profiles"));
+    if(toggle){
+     stage="switch";
+     var check=Find<CheckBox>("HostLock");
+     bool target=args[3]=="LockOn";
+     await Until(()=>check.IsEnabled&&check.IsChecked==!target);
+     var window=new WindowInteropHelper(w).Handle;
+     _=Task.Run(async ()=>{
+      for(int n=0;n<100;n++){
+       await Task.Delay(100);
+       var dialog=FindWindow("#32770","Windows Kill Switch");
+       if(dialog==IntPtr.Zero||GetWindow(dialog,4)!=window)continue;
+       GetWindowThreadProcessId(dialog,out var pid);
+       if(pid==Environment.ProcessId){PostMessage(dialog,0x111,(IntPtr)6,IntPtr.Zero);return;}
+      }
+     });
+     check.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+     await Until(()=>check.IsEnabled&&check.IsChecked==target&&Find<TextBlock>("ProtectionState").Text.Contains(target?"direct internet blocked":"OFF"));
+     Console.WriteLine("PASS WPF Windows Kill Switch "+args[3]);
+     app.Shutdown(0);return;
+    }
     stage="import";
     Find<TabControl>("Sections").SelectedIndex=1;
     var server=Console.In.ReadToEnd().Trim();
@@ -68,7 +90,7 @@ class Program {
     Click(Find<Button>("ConnectButton"));
     var status=Find<TextBlock>(host?"ConnectionState":"GuestState");
     if(host){
-     await Until(()=>status.Text.Contains("Tunnel route ready")||status.Text.Contains("stopped")||status.Text.Contains("Error"),75);
+     await Until(()=>status.Text.Contains("Tunnel route ready")||(!locked&&status.Text.Contains("stopped"))||status.Text.Contains("Error")||Find<TextBlock>("CommandState").Text.Contains("diagnostic"),75);
      if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
      await Until(()=>Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"),45);
     }else{
@@ -87,9 +109,12 @@ class Program {
      if(!verified)Console.WriteLine("FAIL "+result);
     }
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
-    if(host)await Until(()=>status.Text.Contains("Disconnected"),30);
+    if(host)await Until(()=>status.Text.Contains(locked?"stopped":"Disconnected"),30);
     await Task.Delay(3000);app.Shutdown(0);
-   }catch(Exception e){Console.WriteLine("FAIL WPF "+stage+" "+e.GetType().Name);app.Shutdown(2);}
+   }catch(Exception e){
+    var safe=Find<TextBlock>("CommandState").Text;
+    if(System.Text.RegularExpressions.Regex.IsMatch(safe,@"^Service diagnostic: [A-Z_0-9]+$"))Console.WriteLine(safe);
+    Console.WriteLine("FAIL WPF "+stage+" "+e.GetType().Name);app.Shutdown(2);}
   };
   return app.Run(w);
  }

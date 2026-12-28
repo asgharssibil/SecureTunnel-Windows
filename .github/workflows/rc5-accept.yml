@@ -1,0 +1,79 @@
+name: RC5 installer / external component, host lock and nested reboot
+on:
+  push:
+    branches: ['codex/rc5-accept-1228']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['capture', 'lock', 'power']
+    env:
+      GUEST_RELEASE: '11'
+      ST_LAB_MODE: ${{ matrix.mode }}
+    runs-on: ${{ matrix.mode == 'power' && 'windows-2025' || 'windows-2022' }}
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Validate PowerShell harness and capture identity
+        shell: powershell
+        run: |
+          foreach($script in Get-ChildItem scripts -Filter *.ps1){
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
+          }
+          if($env:ST_LAB_MODE -eq 'capture'){
+            . .\scripts\rc5-nic.ps1
+            Get-WitnessComponent
+            python -m py_compile scripts/rc5-witness.py
+          }
+      - name: Wait for the exact build to upload its immutable installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for($i=0;$i -lt 50;$i++){
+            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775 | ConvertFrom-Json
+            if($build.head_sha -ne '99996e766d22ce83040715d190dccfdd8a22fee6'){throw 'Build revision changed'}
+            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775/artifacts | ConvertFrom-Json
+            if($artifacts.artifacts.name -contains 'SecureTunnel-Windows-x64-DEVELOPMENT-Setup'){exit 0}
+            if($build.status -eq 'completed'){throw 'BLOCKED installer absent'}
+            Start-Sleep 20
+          }
+          throw 'BLOCKED installer timeout'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52235162775
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52235162775
+      - name: Test installed x64 binaries on Windows 11
+        env:
+          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'power' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+        shell: powershell
+        run: |
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
+          switch($env:ST_LAB_MODE){
+            'lock' { ./scripts/real-win11.ps1 }
+            'capture' { ./scripts/rc5-capture.ps1 }
+            'power' { ./scripts/powerlab.ps1 }
+          }
