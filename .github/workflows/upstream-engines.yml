@@ -1,7 +1,7 @@
 name: Upstream engine integration (development)
 on:
   push:
-    branches-ignore: ['codex/rc5-accept-1228']
+    branches-ignore: ['codex/rc5-accept-1228','codex/rc4-uplink-validation-1228']
   workflow_dispatch:
 permissions:
   contents: read
