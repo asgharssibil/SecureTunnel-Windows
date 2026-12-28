@@ -1,4 +1,7 @@
 $ErrorActionPreference='Stop'
+$external=$env:DOT_RC2_REAL_PROFILE
+Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+if(!$external){throw 'BLOCKED protected input missing'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
@@ -139,7 +142,14 @@ try {
         if($devices.Count){Write-Output 'FAIL network drive mapped by default'}else{Write-Output 'PASS no mapped network drive by default'}
     }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
-    $dnsPeer=Start-Tool $fixture 'dns' $work
+    $stunIP=(Resolve-DnsName 'stun.l.google.com.' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
+    $dnsPeer=Start-Tool (Resolve-Path .\witness-peer.exe).Path $stunIP $work
+    $bytes=[Text.Encoding]::UTF8.GetBytes($external)
+    $dnsPeer.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+    $dnsPeer.StandardInput.Close()
+    [Array]::Clear($bytes,0,$bytes.Length)
+    $external=$null
+    Write-Output 'EVIDENCE each ephemeral peer uses the same restricted external VLESS exit for public checks'
     # Keep a listener open behind the VM ACL so the negative test cannot
     # pass merely because there was no TCP service listening on this port.
     New-NetFirewallRule -DisplayName 'Lab denial witness' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol TCP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
@@ -185,10 +195,69 @@ try {
         & C:\Windows\Temp\transfer.exe probe
         $code=$LASTEXITCODE
         Clear-DnsClientCache
-        $dns=Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
-        if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
+        $dns=Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
+        if($dns|Where-Object {$_.IPAddress -and $_.IPAddress -ne '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
+    $udpWitness={
+        param($target)
+        $udp=[Net.Sockets.UdpClient]::new()
+        try{
+            $server=$target
+            if(!$server){return 'missing'}
+            $udp.Connect([ipaddress]$server,19302)
+            $udp.Client.ReceiveTimeout=4500
+            $packet=New-Object byte[] 20
+            $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+            try{$rng.GetBytes($packet)}finally{$rng.Dispose()}
+            [byte[]]$header=0,1,0,0,33,18,164,66
+            $header.CopyTo($packet,0)
+            $null=$udp.Send($packet,$packet.Length)
+            $from=[Net.IPEndPoint]::new([ipaddress]::Any,0)
+            $reply=$udp.Receive([ref]$from)
+            if($reply.Length -lt 32 -or $reply[0] -ne 1 -or $reply[1] -ne 1){return 'invalid'}
+            for($i=4;$i -lt 20;$i++){if($reply[$i] -ne $packet[$i]){return 'invalid'}}
+            for($pos=20;$pos+4 -le $reply.Length;){
+                $type=256*$reply[$pos]+$reply[$pos+1]
+                $size=256*$reply[$pos+2]+$reply[$pos+3]
+                if($pos+4+$size -gt $reply.Length){return 'invalid'}
+                if($type -eq 32 -and $size -eq 8 -and $reply[$pos+5] -eq 1){
+                    $octets=foreach($i in 0..3){$reply[$pos+8+$i] -bxor $header[4+$i]}
+                    return ($octets -join '.')
+                }
+                $pos+=4+4*[int][math]::Ceiling($size/4)
+            }
+            return 'invalid'
+        }catch{return 'unavailable'}finally{$udp.Dispose()}
+    }
+    $outside=& $udpWitness $stunIP
+    $http=($base -split '\|'|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
+    if(!$http -or $outside -notmatch '^\d{1,3}(\.\d{1,3}){3}$'){throw 'BLOCKED positive STUN or public IP control missing'}
+    $resolveDirect=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+    function Check-Public([bool]$connected){
+        $m=Invoke-Command -Session $session -ScriptBlock {
+            $ErrorActionPreference='Continue'
+            $trace=@(& curl.exe --noproxy '*' -4 --max-time 10 --ssl-no-revoke -fs https://1.1.1.1/cdn-cgi/trace) -match '^ip='
+            $ip=if($trace){$trace[0] -replace '^ip=',''}else{''}
+            Clear-DnsClientCache
+            $dns=@(Resolve-DnsName 'whoami.akamai.net.' -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
+            [pscustomobject]@{IP=$ip;DNS=$dns}
+        }
+        $udp=Invoke-Command -Session $session -ScriptBlock $udpWitness -ArgumentList '198.18.11.7'
+        $valid=$udp -match '^\d{1,3}(\.\d{1,3}){3}$'
+        if(!$connected){
+            if($valid -or $m.IP -or $m.DNS){throw 'FAIL public destination reachable with tunnel down'}
+            Write-Output 'PASS offline HTTPS, DNS and UDP samples'
+            return
+        }
+        if($m.IP -in @($http,$outside) -or $udp -in @($http,$outside)){throw 'FAIL direct public IP'}
+        Write-Output ("EVIDENCE public HTTPS="+[bool]$m.IP+" DNS="+[bool]$m.DNS+" STUN="+$valid)
+        if(!$valid -or !$m.IP -or !$m.DNS){throw 'Public controls incomplete'}
+        if(!$resolveDirect -or @($m.DNS|Where-Object {$_ -in $resolveDirect}).Count){Write-Output 'BLOCKED distinct public resolver'}
+        else{Write-Output 'PASS distinct external DNS responder'}
+        Write-Output "PASS $scope $kind public HTTPS and STUN differ from host using shared exit"
+    }
+    Check-Public $false
     $failed=@()
     $scopes=@('Guest','Windows')
     if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
@@ -310,6 +379,7 @@ try {
                     }
                 }
                 Invoke-Command -Session $session -ScriptBlock $testTraffic
+                Check-Public $true
 
                 if($scope -eq 'Guest'){
                     Invoke-Command -Session $session -ScriptBlock {
@@ -409,6 +479,7 @@ try {
                     }
                 }
                 if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
+                Check-Public $false
             }
         }
     }
@@ -430,7 +501,7 @@ try {
 } finally {
     if($ui -and !$ui.HasExited){$ui.Kill()}
     if($native -and !$native.HasExited){$native.Kill()}
-    if($dnsPeer -and !$dnsPeer.HasExited){$dnsPeer.Kill()}
+    if($dnsPeer -and !$dnsPeer.HasExited){& taskkill.exe /PID $dnsPeer.Id /T /F |Out-Null}
     if($udpJob){Stop-Job $udpJob;Remove-Job $udpJob}
     Get-NetFirewallRule -Group $tag -ErrorAction SilentlyContinue|Remove-NetFirewallRule
     if(Test-Path $root){Remove-Item "$root\GuestWindow.*" -Force -ErrorAction SilentlyContinue}

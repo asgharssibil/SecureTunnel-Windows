@@ -1,7 +1,7 @@
 name: Core tests (development only)
 on:
   push:
-    branches-ignore: ['codex/rc5-accept-1228','codex/rc5-matrix-1228']
+    branches-ignore: ['codex/rc5-egress-probes-1228','codex/rc5-accept-1228','codex/rc5-matrix-1228']
   pull_request:
   workflow_dispatch:
 permissions:

@@ -1,7 +1,7 @@
-name: RC5 installer / external component, host lock and nested reboot
+name: Independent public controls after disposable peers with shared external exit
 on:
   push:
-    branches: ['codex/rc5-accept-1228']
+    branches: ['codex/rc5-egress-probes-1228']
 permissions:
   contents: read
   actions: read
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['capture', 'lock', 'power']
+        mode: ['egress']
     env:
       GUEST_RELEASE: '11'
       ST_LAB_MODE: ${{ matrix.mode }}
@@ -36,15 +36,34 @@ jobs:
             Get-WitnessComponent
             python -m py_compile scripts/rc5-witness.py
           }
+      - name: Prepare disposable fixed-destination peers
+        shell: pwsh
+        run: |
+          go build -mod=readonly -trimpath -o witness-peer.exe ./scripts/witness-peer
+          if ($LASTEXITCODE) {throw 'Control build failed'}
+          git init upstream-amnezia
+          git -C upstream-amnezia remote add origin https://github.com/amnezia-vpn/amneziawg-windows.git
+          git -C upstream-amnezia fetch --depth 1 origin e90531d15802cb976773f3b63443bc281f738ca3
+          git -C upstream-amnezia checkout --detach FETCH_HEAD
+          if ((git -C upstream-amnezia rev-parse HEAD) -ne 'e90531d15802cb976773f3b63443bc281f738ca3') {throw 'Revision mismatch'}
+          python scripts/patch-awg-core.py upstream-amnezia
+          if ($LASTEXITCODE) {throw 'Module verification failed'}
+          Copy-Item native/guest/fixture.go.in upstream-amnezia/fixture.go
+          Push-Location upstream-amnezia
+          go mod edit '-require=gvisor.dev/gvisor@v0.0.0-20250503011706-39ed1f5ac29c'
+          $env:CGO_ENABLED='0'
+          go build -mod=mod -trimpath -o ../fixture.exe fixture.go
+          if ($LASTEXITCODE) {throw 'Isolated peer build failed'}
+          Pop-Location
       - name: Wait for the exact build to upload its immutable installer
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for($i=0;$i -lt 50;$i++){
-            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775 | ConvertFrom-Json
-            if($build.head_sha -ne '99996e766d22ce83040715d190dccfdd8a22fee6'){throw 'Build revision changed'}
-            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775/artifacts | ConvertFrom-Json
+            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52275758928 | ConvertFrom-Json
+            if($build.head_sha -ne '16ed00b695f2ef8c19a4d8e34a4587e59bf8520c'){throw 'Build revision changed'}
+            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52275758928/artifacts | ConvertFrom-Json
             if($artifacts.artifacts.name -contains 'SecureTunnel-Windows-x64-DEVELOPMENT-Setup'){exit 0}
             if($build.status -eq 'completed'){throw 'BLOCKED installer absent'}
             Start-Sleep 20
@@ -55,16 +74,10 @@ jobs:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52235162775
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: isolated-test-peer
-          path: dot-setup
-          github-token: ${{ github.token }}
-          run-id: 52235162775
+          run-id: 52275758928
       - name: Test installed x64 binaries on Windows 11
         env:
-          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'power' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
         shell: powershell
         run: |
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
@@ -72,8 +85,5 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
-          switch($env:ST_LAB_MODE){
-            'lock' { ./scripts/real-win11.ps1 }
-            'capture' { ./scripts/rc5-capture.ps1 }
-            'power' { ./scripts/powerlab.ps1 }
-          }
+          Copy-Item fixture.exe .\dot-setup\fixture.exe
+          ./scripts/guest-e2e.ps1

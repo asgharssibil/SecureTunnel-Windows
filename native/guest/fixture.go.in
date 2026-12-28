@@ -21,6 +21,23 @@ import (
  "github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack"
 )
 func check(err error){if err!=nil{os.Exit(1)}}
+// UDP has a fresh local socket per transaction and two fixed targets.
+func forward(u net.PacketConn,dest string) {
+ defer u.Close()
+ buf:=make([]byte,4096)
+ for{
+  n,x,e:=u.ReadFrom(buf);if e!=nil{return}
+  payload:=append([]byte(nil),buf[:n]...)
+  go func(){
+   c,e:=net.DialTimeout("udp4",dest,4*time.Second);if e!=nil{return}
+   defer c.Close()
+   c.SetDeadline(time.Now().Add(6*time.Second))
+   if _,e=c.Write(payload);e!=nil{return}
+   r:=make([]byte,4096)
+   if count,e:=c.Read(r);e==nil{u.WriteTo(r[:count],x)}
+  }()
+ }
+}
 func serve(c net.Conn,dest string){
  defer c.Close()
  c.SetDeadline(time.Now().Add(25*time.Second))
@@ -93,15 +110,17 @@ func main(){
  if os.Args[1]=="AmneziaWG"{options="jc=3\njmin=50\njmax=100\n";cfg="Jc = 3\nJmin = 50\nJmax = 100\n"}
  check(dev.IpcSet("private_key="+hex.EncodeToString(a.Bytes())+"\n"+options+"listen_port=18993\npublic_key="+hex.EncodeToString(b.PublicKey().Bytes())+"\nallowed_ip=198.18.6.2/32\nallowed_ip=fd20:44::2/128\n"))
  check(dev.Up())
+ stun,e:=stack.ListenUDPAddrPort(netip.MustParseAddrPort("198.18.11.7:19302"));check(e)
+ go forward(stun,"127.0.0.1:13478")
  for _,addr:=range []string{"1.1.1.1:443","1.1.1.1:53","198.18.11.7:18081","[2001:db8:7::1]:18081"}{
   ap:=netip.MustParseAddrPort(addr)
   l,e:=stack.ListenTCPAddrPort(ap);check(e)
+  dest:="127.0.0.1:18443"
   if ap.Port()==53{
    u,e:=stack.ListenUDPAddrPort(ap);check(e)
-   dnsServer(l,u)
-   continue
+   go forward(u,"127.0.0.1:18053")
+   dest="127.0.0.1:18053"
   }
-  dest:=addr
   if ap.Port()==18081{
    dest=""
    u,e:=stack.ListenUDPAddrPort(ap);check(e)
