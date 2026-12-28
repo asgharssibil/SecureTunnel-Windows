@@ -341,8 +341,16 @@ try {
             $null=New-NetRoute -InterfaceIndex $index -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore
         }
         Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses '8.8.8.8','2606:4700:4700::1111'
-        $null=New-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PrefixLength 24 -PolicyStore ActiveStore
-        Start-Sleep 3
+        $ErrorActionPreference='Stop'
+        $index=(Get-NetIPAddress -IPAddress '10.77.0.2' -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop).InterfaceIndex
+        $null=New-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PrefixLength 24 -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop
+        for($i=0;$i -lt 50;$i++){
+            $a=Get-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
+            if($a -and $a.AddressState -eq 'Preferred'){break}
+            Start-Sleep -Milliseconds 400
+        }
+        if(!$a -or $a.AddressState -ne 'Preferred'){throw 'BLOCKED alternative source address not usable'}
+        Write-Output 'EVIDENCE alternate source address Preferred'
         foreach($src in '10.77.0.9','10.77.0.2'){
             foreach($port in 7890,445,3389,80){
                 $socket=[Net.Sockets.TcpClient]::new([Net.IPEndPoint]::new([ipaddress]$src,0))

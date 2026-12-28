@@ -2,6 +2,7 @@
 #define AppName "SecureTunnel Windows Development"
 #define AppVersion "0.4.0-rc5"
 [Setup]
+SetupArchitecture=x64
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -11,8 +12,8 @@ DisableDirPage=yes
 DefaultGroupName=SecureTunnel Development
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0.17763
 OutputDir=..\installer-output
 OutputBaseFilename=SecureTunnel-Windows-x64-DEVELOPMENT-Setup

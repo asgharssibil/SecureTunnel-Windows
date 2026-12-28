@@ -213,6 +213,7 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
     mode,g:=lifecycle.Smart,backend.scoped
     if locked||readErr!=nil { mode,g=lifecycle.Strict,backend.global }
     if g.Hold(ctx,lifecycle.Profile{})!=nil {return true,43}
+    if readErr==nil && saveLock(locked)!=nil {return true,43}
     bounded,done:=context.WithTimeout(ctx,18*time.Second)
     err=session.RecoverNativeSessions(bounded,work,b)
     done()

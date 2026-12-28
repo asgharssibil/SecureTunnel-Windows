@@ -460,3 +460,78 @@ DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys& k){
  return tx.Commit();
 }
 }
+
+// A locked Windows host may still carry an isolated guest session.
+// Keep every additional allow in a dynamic session on the existing
+// installation sublayer. Closing the owner process drops the whole lease.
+namespace st {
+DWORD StartRelayLease(const DualTunnelKeys& k, const wchar_t* helper, const Endpoint& peer,
+                      UINT32 transports, const InterfaceIdentity& physical,
+                      const InterfaceIdentity* lan, UINT32 checkPort, HANDLE* output) {
+ if(!output||!helper||!*helper||!validDual(k,nullptr,&peer,transports,&physical,nullptr))return ERROR_INVALID_PARAMETER;
+ *output=nullptr;
+ bool dns=lan==nullptr;
+ if(dns){
+  if(checkPort||transports!=1||peer.family!=AF_INET||ntohl(peer.ipv4.S_un.S_addr)!=0x01010101||peer.port!=443)return ERROR_INVALID_PARAMETER;
+ }else if(!validInterface(lan)||checkPort<1024||checkPort>65535)return ERROR_INVALID_PARAMETER;
+ Session s;
+ FWPM_SESSION0 params{};params.flags=FWPM_SESSION_FLAG_DYNAMIC;params.txnWaitTimeoutInMSec=5000;
+ DWORD e=FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,&params,&s.h);if(e)return e;
+ Blob app,client;
+ if((e=FwpmGetAppIdFromFileName0(peer.executable,&app.p))||
+    (e=FwpmGetAppIdFromFileName0(helper,&client.p)))return e;
+ Tx tx{s.h};if((e=tx.Begin()))return e;
+ const auto& base=k.base.base;
+ bool exists=false;if((e=CheckSublayer(s.h,base,exists)))return e;if(!exists)return ERROR_NOT_FOUND;
+ // Never create a persistent grant or a grant in an unrelated sublayer.
+ if((e=VerifyExact(s.h,base,base.block4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_BLOCK,1,nullptr,0,true))||
+    (e=VerifyExact(s.h,base,base.block6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_BLOCK,1,nullptr,0,true)))return e;
+ auto permit=[&](const GUID& layer,FWPM_FILTER_CONDITION0* conditions,UINT32 count)->DWORD{
+  FWPM_FILTER0 filter{};filter.layerKey=layer;filter.subLayerKey=base.sublayer;
+  filter.displayData.name=const_cast<wchar_t*>(L"SecureTunnel temporary isolated relay");
+  filter.action.type=FWP_ACTION_PERMIT;
+  UINT64 priority=ExactWeight(13);filter.weight.type=FWP_UINT64;filter.weight.uint64=&priority;
+  filter.numFilterConditions=count;filter.filterCondition=conditions;
+  return FwpmFilterAdd0(s.h,&filter,nullptr,nullptr);
+ };
+ const bool v4=peer.family==AF_INET;
+ for(UINT32 bit=1;bit<=2;bit*=2)if(transports&bit){
+  Endpoint copy=peer;copy.protocol=bit==1?IPPROTO_TCP:IPPROTO_UDP;
+  FWPM_FILTER_CONDITION0 c[5]{};FWP_BYTE_ARRAY16 ip6{};UINT64 luid=physical.luid.Value;
+  EndpointConditions(copy,app.p,&luid,ip6,c);
+  if((e=permit(v4?FWPM_LAYER_ALE_AUTH_CONNECT_V4:FWPM_LAYER_ALE_AUTH_CONNECT_V6,c,5))||
+     (e=permit(v4?FWPM_LAYER_OUTBOUND_TRANSPORT_V4:FWPM_LAYER_OUTBOUND_TRANSPORT_V6,c+1,4))||
+     (e=permit(v4?FWPM_LAYER_INBOUND_TRANSPORT_V4:FWPM_LAYER_INBOUND_TRANSPORT_V6,c+1,4)))return e;
+ }
+ if(!dns){
+  auto field=[](const GUID& key,FWP_DATA_TYPE type,UINT32 value){
+   FWPM_FILTER_CONDITION0 c{};c.fieldKey=key;c.matchType=FWP_MATCH_EQUAL;c.conditionValue.type=type;
+   if(type==FWP_UINT8)c.conditionValue.uint8=static_cast<UINT8>(value);
+   else if(type==FWP_UINT16)c.conditionValue.uint16=static_cast<UINT16>(value);
+   else c.conditionValue.uint32=value;
+   return c;
+  };
+  auto tcp=field(FWPM_CONDITION_IP_PROTOCOL,FWP_UINT8,IPPROTO_TCP);
+  UINT64 local=lan->luid.Value;
+  FWPM_FILTER_CONDITION0 incoming[]={tcp,InterfaceCondition(&local),
+    field(FWPM_CONDITION_IP_LOCAL_ADDRESS,FWP_UINT32,0x0a4d0001),
+    field(FWPM_CONDITION_IP_REMOTE_ADDRESS,FWP_UINT32,0x0a4d0002),
+    field(FWPM_CONDITION_IP_LOCAL_PORT,FWP_UINT16,7890)};
+  if((e=permit(FWPM_LAYER_INBOUND_TRANSPORT_V4,incoming,5))||
+     (e=permit(FWPM_LAYER_OUTBOUND_TRANSPORT_V4,incoming,5)))return e;
+  // Only the helper can originate the IPv4 loopback health check.
+  FWPM_FILTER_CONDITION0 loop[]={App(client.p),tcp,
+    field(FWPM_CONDITION_IP_REMOTE_ADDRESS,FWP_UINT32,0x7f000001),
+    field(FWPM_CONDITION_IP_REMOTE_PORT,FWP_UINT16,checkPort)};
+  if((e=permit(FWPM_LAYER_ALE_AUTH_CONNECT_V4,loop,4)))return e;
+  for(unsigned side=0;side<2;side++){
+   if(side)loop[3].fieldKey=FWPM_CONDITION_IP_LOCAL_PORT;
+   if((e=permit(FWPM_LAYER_INBOUND_TRANSPORT_V4,loop+1,3))||
+      (e=permit(FWPM_LAYER_OUTBOUND_TRANSPORT_V4,loop+1,3)))return e;
+  }
+ }
+ if((e=tx.Commit()))return e;
+ *output=s.h;s.h=nullptr;
+ return 0;
+}
+}

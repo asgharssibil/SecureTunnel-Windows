@@ -33,6 +33,11 @@ public partial class MainWindow : Window
                 VmStatus.Text=HyperVState()=="running"?"Hyper-V resumed. Confirm the Windows 11 ISO and create the VM.":"Hyper-V is still starting. Check virtualization and refresh.";
             }
             await RefreshAsync(); await ProfilesAsync("list"); statusTimer.Start();
+            if(Environment.GetCommandLineArgs() is [_, "--resume-workspace", var pending] && ValidPendingName(pending)){
+                Sections.SelectedIndex=3; VmName.Text=pending;
+                for(int i=0;i<30&&await Task.Run(HyperVState)!="running";i++)await Task.Delay(2000);
+                if(IsLoaded&&HyperVState()=="running")VmResumeClick(this,new RoutedEventArgs());
+            }
         };
         Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged+=AvailabilityChanged;
@@ -67,8 +72,7 @@ public partial class MainWindow : Window
         // accepted by the authenticated service.
         if(profilesBusy)return;
         if(Scope.SelectedIndex==0){
-            if(globalGuard){GuestState.Text="VM offline · Windows is locked. Choose Entire Windows or turn off the host lock to use the independent VM relay.";return;}
-            if(serviceState=="Disconnected")await ConnectGuest(p);
+            if(serviceState=="Disconnected"||(globalGuard&&serviceState=="Guarded"))await ConnectGuest(p);
             else GuestState.Text="VM offline · disconnect the Windows tunnel first.";
             return;
         }
@@ -94,11 +98,17 @@ public partial class MainWindow : Window
         bool enable=!globalGuard;
         string message=enable?
             "Block the entire Windows host until an Entire Windows tunnel is available? This persists across Disconnect and restart. It can interrupt LAN, remote access and VM sessions. Use a local console.":
-            "Restore ordinary Windows internet access? The Hyper-V VM rules remain in place.";
+            "Stop any VM relay and restore ordinary Windows internet access? The Hyper-V VM rules remain in place.";
         if(MessageBox.Show(this,message,"Windows Kill Switch",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
         if(busy||serviceBusy||!routePreview||globalGuard==enable)return;
         pendingInfo=null;
-        if(enable&&guestCancel!=null)guestCancel.Cancel();
+        if(guestCancel!=null){
+            guestCancel.Cancel();
+            for(int i=0;i<200&&guestCancel!=null;i++)await Task.Delay(200);
+            if(guestCancel!=null||busy||serviceBusy||!routePreview||globalGuard==enable){
+                GuestState.Text="Wait for VM shutdown before retrying the switch.";return;
+            }
+        }
         await SendAsync(enable?"host-lock":"host-unlock",null);
     }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
@@ -257,6 +267,19 @@ public partial class MainWindow : Window
         var d=new Microsoft.Win32.OpenFileDialog{Title="Select a Windows ISO",Filter="ISO images (*.iso)|*.iso",CheckFileExists=true};
         if(d.ShowDialog(this)==true)VmIso.Text=d.FileName;
     }
+    private static bool ValidPendingName(string name)=>
+        System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}\z")&&!name.EndsWith('.');
+    private static void ResumeAfterReboot(string name,bool pending){
+        if(!ValidPendingName(name))return;
+        try{
+            const string entry="SecureTunnelWorkspaceResume";
+            using var k=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce");
+            var desktop=Path.Combine(AppContext.BaseDirectory,"SecureTunnel.Desktop.exe");
+            var value=$"\"{desktop}\" --resume-workspace \"{name}\"";
+            if(pending&&File.Exists(desktop))k.SetValue(entry,value);
+            else if(k.GetValue(entry) is string saved&&saved==value)k.DeleteValue(entry,false);
+        }catch(UnauthorizedAccessException){}catch(IOException){}catch(System.Security.SecurityException){}
+    }
     private async void VmResumeClick(object sender,RoutedEventArgs e){
         if(creatingVm||guestCancel!=null)return;
         var name=VmName.Text.Trim();
@@ -266,8 +289,10 @@ public partial class MainWindow : Window
             var psi=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")){UseShellExecute=true,Verb="runas"};
             foreach(var a in new[]{"-NoProfile","-ExecutionPolicy","Bypass","-File",Path.Combine(AppContext.BaseDirectory,"tools","vm-isolation","New-AgentVM.ps1"),"-Action","Resume","-Role","Agent","-Name",name,"-Pause"})psi.ArgumentList.Add(a);
             using var worker=System.Diagnostics.Process.Start(psi)??throw new IOException();
+            ResumeAfterReboot(name,true);
             VmStatus.Text="Verifying the existing VM and waiting for Windows setup…";
             await worker.WaitForExitAsync();
+            if(worker.ExitCode!=3)ResumeAfterReboot(name,false);
             VmStatus.Text=worker.ExitCode==0?"Guest setup confirmed.":"Setup incomplete. Check the VM console and pending setup files.";
         }catch{VmStatus.Text="Cannot resume setup. Check administrator permission.";}
         finally{creatingVm=false;VmCheckAsync();}
@@ -297,8 +322,10 @@ public partial class MainWindow : Window
                 Arguments=$"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Action Create -Name \"{name}\" -Role {role} -IsoPath \"{iso}\"{(auto?" -Unattended":"")} -Force -Pause",
                 UseShellExecute=true,Verb="runas"};
             using var runner=System.Diagnostics.Process.Start(psi)??throw new IOException();
+            if(auto&&role=="Agent")ResumeAfterReboot(name,true);
             VmStatus.Text="Creating the VM. Follow the administrator window and close it when prompted.";
             await runner.WaitForExitAsync();
+            if(auto&&role=="Agent"&&runner.ExitCode!=3)ResumeAfterReboot(name,false);
             VmStatus.Text=runner.ExitCode switch{
                 0=>auto?"Guest setup confirmed. Keep the generated password.":"VM created. Continue Windows setup in Hyper-V Manager.",
                 2=>"VM creation cancelled.",

@@ -97,3 +97,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI STRemoveGlobalV3(const st::DualTun
 extern "C" __declspec(dllexport) DWORD WINAPI STVerifyGlobalAbsentV3(const st::DualTunnelKeys* k){
  return k?st::VerifyGlobalLayeredAbsent(Layered(*k)):ERROR_INVALID_PARAMETER;
 }
+
+extern "C" __declspec(dllexport) DWORD WINAPI STLeaseRelayV1(
+ const st::DualTunnelKeys* keys,const wchar_t* helper,const wchar_t* relay,
+ const wchar_t* ip,UINT32 port,UINT32 transports,const st::InterfaceIdentity* physical,
+ const st::InterfaceIdentity* lan,UINT32 probe,HANDLE* result){
+ if(!keys||!ip||!physical||!result)return ERROR_INVALID_PARAMETER;
+ st::Endpoint ep{};
+ DWORD e=BuildEndpoint(lan?relay:helper,ip,port,(transports&1)?IPPROTO_TCP:IPPROTO_UDP,ep);
+ if(e)return e;
+ return st::StartRelayLease(*keys,helper,ep,transports,*physical,lan,probe,result);
+}

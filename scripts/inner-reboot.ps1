@@ -190,17 +190,32 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
-    function Start-Connected {
+    function Start-Connected([bool]$hostLocked=$false) {
         $script:ready=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.ready')
         $script:stop=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.stop')
         $script:ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
         $profile=@{type='shadowsocks';server='10.77.0.1';server_port=18991;method='aes-256-gcm';password=$key}|ConvertTo-Json -Compress
+        if($hostLocked){$profile=$remoteProfile}
         $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
         $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
         $ui.StandardInput.BaseStream.Close()
         $end=(Get-Date).AddSeconds(240)
         while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
         if(!(Test-Path $ready)){throw 'No fresh verified UI connection'}
+        if($hostLocked){
+            $exit=Invoke-Command -Session $session -ScriptBlock {
+                $ip=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 --ssl-no-revoke https://1.1.1.1/cdn-cgi/trace) -match '^ip='
+                if($LASTEXITCODE -or !$ip){throw 'No tunnel exit with host locked'}
+                Clear-DnsClientCache
+                if(!(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)){throw 'No tunneled DNS'}
+                $ip[0]
+            }
+            if(!$exit -or $base.Contains($exit)){throw 'FAIL VM does not have a different exit'}
+            $null=& curl.exe --noproxy '*' -4 -fs --max-time 8 https://1.1.1.1/cdn-cgi/trace
+            if(!$LASTEXITCODE){throw 'Host access outside active guest VPN'}
+            Write-Output 'PASS Windows 11 host remains offline during VM-only external connection with distinct exit and DNS'
+            return
+        }
         Invoke-Command -Session $session -ScriptBlock $testTraffic
         if((Snapshot) -ne $base){throw 'Host changed'}
     }
@@ -230,6 +245,13 @@ try {
     if(!$LASTEXITCODE){throw 'Host internet remained available'}
     Denied-Guest
     if(!$ui.HasExited){Set-Content $stop 'stop';if(!$ui.WaitForExit(35000)){throw 'Stopped relay not confirmed'}}
+    if($remoteProfile){
+        Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force
+        Start-Connected $true
+        Set-Content $stop 'stop'
+        if(!$ui.WaitForExit(35000)){throw 'Locked relay not closed'}
+        Denied-Guest
+    }else{Write-Output 'BLOCKED no protected input for VM-only under host lock'}
     & "$root\GuestWindow.exe" unused x y LockOff
     if($LASTEXITCODE){throw 'Nested host could not disarm'}
     if((Snapshot) -ne $base){throw 'Host baseline not restored'}

@@ -34,12 +34,17 @@ try{
     }
 }catch{}finally{$socket.Dispose()}
 $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+if(!(Test-Path $edge)){$edge=Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'}
+if(!(Test-Path $edge)){
+    $embedded=@(Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -File -ErrorAction SilentlyContinue|Sort-Object LastWriteTime -Descending)
+    if($embedded.Count){$edge=$embedded[0].FullName;$rtc='webview-start'}
+}
 if((Test-Path $edge) -and $stunIP -match '^\d{1,3}(\.\d{1,3}){3}$'){
     $tmp=Join-Path $env:TEMP ('BrowserCheck'+[guid]::NewGuid().ToString('N'))
     $listener=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,0)
     $proc=$null
     try{
-        $listener.Start()
+        $listener.Start();$rtc="listener"
         $nonce=[guid]::NewGuid().ToString('N')
         $port=$listener.LocalEndpoint.Port
         $html=@"
@@ -54,8 +59,8 @@ peer.createOffer().then(o=>peer.setLocalDescription(o))
 setTimeout(()=>fetch('/$nonce/none'),12000)
 </script>
 "@
-        $proc=Start-Process $edge -ArgumentList ('--headless --no-first-run --no-default-browser-check --disable-background-networking --user-data-dir="'+$tmp+'" http://127.0.0.1:'+$port+'/'+$nonce) -PassThru
-        $deadline=(Get-Date).AddSeconds(30)
+        $proc=Start-Process $edge -ArgumentList ('--headless=new --disable-gpu --disable-extensions --no-first-run --no-default-browser-check --disable-background-networking --user-data-dir="'+$tmp+'" http://127.0.0.1:'+$port+'/'+$nonce) -PassThru
+        $rtc="started";$deadline=(Get-Date).AddSeconds(35)
         while((Get-Date) -lt $deadline){
             if(!$listener.Pending()){Start-Sleep -Milliseconds 100;continue}
             $conn=$listener.AcceptTcpClient()
@@ -64,7 +69,7 @@ setTimeout(()=>fetch('/$nonce/none'),12000)
                 $reader=[IO.StreamReader]::new($s)
                 $line=$reader.ReadLine()
                 while($reader.ReadLine()){}
-                $body=if($line -like "GET /$nonce HTTP*"){$html}else{'ok'}
+                $body=if($line -like "GET /$nonce HTTP*"){$rtc="page";$html}else{'ok'}
                 $b=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: text/html`r`nConnection: close`r`nContent-Length: $($body.Length)`r`n`r`n$body")
                 $s.Write($b,0,$b.Length)
                 if($line -match "^GET /$nonce/([0-9.]+|none) HTTP"){

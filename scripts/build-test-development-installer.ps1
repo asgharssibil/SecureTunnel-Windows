@@ -3,11 +3,24 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:ProgramFiles 'SecureTunnel Development'
 $serviceName = 'SecureTunnelWindows'
 if ((Test-Path -LiteralPath $root) -or (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) { throw 'Existing installation or service' }
-$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Inno Setup 6 compiler not present on Windows build runner' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted build required' }
+$bootstrap = Join-Path $env:RUNNER_TEMP 'inno7-x64.exe'
+$toolRoot = Join-Path $env:RUNNER_TEMP 'STInno7'
+Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $bootstrap
+if ((Get-FileHash $bootstrap).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Inno compiler SHA256 mismatch' }
+$auth = Get-AuthenticodeSignature $bootstrap
+if ($auth.Status -ne 'Valid' -or $auth.SignerCertificate.Subject -notmatch 'Pyrsys B\.V\.') { throw 'Inno publisher check failed' }
+$installed = Start-Process $bootstrap -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="'+$toolRoot+'"') -Wait -PassThru
+$compiler = Join-Path $toolRoot 'ISCC.exe'
+if ($installed.ExitCode -or !(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'Compiler installation failed' }
 & $compiler '/Qp' 'installer\securetunnel-development.iss'
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
 $setup = (Resolve-Path .\installer-output\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Path
+$bytes = [IO.File]::ReadAllBytes($setup)
+$pe = [BitConverter]::ToInt32($bytes,60)
+if ([BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) { throw 'Expected an AMD64 PE installer' }
+$bytes = $null
+Write-Output ("PASS AMD64 native installer SHA256 "+(Get-FileHash $setup).Hash+" signature="+(Get-AuthenticodeSignature $setup).Status)
 $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-') -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Preview install failed: $($p.ExitCode)" }
 try {

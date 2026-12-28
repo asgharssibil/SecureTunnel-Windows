@@ -13,12 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         windows: ['11']
-        mode: ['fixture', 'real', 'direct']
+        mode: ['fixture', 'real', 'direct', 'lock', 'strict', 'capture', 'browser', 'power']
     env:
       WINDOWS_ONLY: '0'
       GUEST_RELEASE: ${{ matrix.windows }}
-    runs-on: windows-2022
-    timeout-minutes: 90
+    runs-on: ${{ matrix.mode == 'power' && 'windows-2025' || 'windows-2022' }}
+    timeout-minutes: 115
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,7 +39,7 @@ jobs:
       - name: Check Windows installation, GUI, data plane and failure handling
         env:
           ST_LAB_MODE: ${{ matrix.mode }}
-          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'fixture' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          DOT_RC2_REAL_PROFILE: ${{ (matrix.mode == 'real' || matrix.mode == 'direct' || matrix.mode == 'lock' || matrix.mode == 'capture' || matrix.mode == 'power' || matrix.mode == 'browser') && secrets.DOT_RC2_REAL_PROFILE || '' }}
         shell: powershell
         run: |
           # Run in the same Windows PowerShell edition used by the shipped VM script.
@@ -52,4 +52,11 @@ jobs:
           Write-Host 'PASS native Windows PowerShell child security module preflight'
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
-          if('${{ matrix.mode }}' -ne 'fixture'){ ./scripts/real-win11.ps1 }else{ ./scripts/guest-e2e.ps1 }
+          if ((Get-Content ($setup.FullName+'.sha256') -Raw).Trim() -ne (Get-FileHash $setup.FullName).Hash) {throw 'Installer digest mismatch'}
+          switch ($env:ST_LAB_MODE) {
+            'fixture' { ./scripts/guest-e2e.ps1 }
+            'strict' { $env:WINDOWS_ONLY='1'; ./scripts/guest-e2e.ps1 }
+            'capture' { ./scripts/rc5-capture.ps1 }
+            'power' { ./scripts/powerlab.ps1 }
+            default { ./scripts/real-win11.ps1 }
+          }

@@ -55,3 +55,7 @@ DWORD VerifyGlobalLayeredCandidate(const GlobalLayeredKeys&,const Endpoint*,UINT
 DWORD RemoveGlobalLayeredCandidate(const GlobalLayeredKeys&);
 DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys&);
 }
+namespace st {
+DWORD StartRelayLease(const DualTunnelKeys&,const wchar_t*,const Endpoint&,UINT32,
+                      const InterfaceIdentity&,const InterfaceIdentity*,UINT32,HANDLE*);
+}

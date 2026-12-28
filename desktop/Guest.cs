@@ -42,7 +42,7 @@ public partial class MainWindow
         UpdateControls();
     }
     private async Task ConnectGuest(ProfileItem p){
-        if(guestCancel!=null||busy||profilesBusy||serviceBusy||serviceState!="Disconnected")return;
+        if(guestCancel!=null||busy||profilesBusy||serviceBusy||!(serviceState=="Disconnected"||(globalGuard&&serviceState=="Guarded")))return;
         string name=VmName.Text.Trim();
         if(!Regex.IsMatch(name,@"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$")){GuestState.Text="Check the VM name.";return;}
         var lifetime=new CancellationTokenSource();

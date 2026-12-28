@@ -1,5 +1,6 @@
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+$external=$env:DOT_RC2_REAL_PROFILE
 Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
@@ -200,8 +201,8 @@ try {
     Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
     Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
     Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
-    $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT -ScriptBlock {
-        param($digest,$ci,$runner)
+    $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT,$external -ScriptBlock {
+        param($digest,$ci,$runner,$remoteProfile)
         $env:GITHUB_ACTIONS=$ci
         $env:RUNNER_ENVIRONMENT=$runner
         $ErrorActionPreference='Stop'

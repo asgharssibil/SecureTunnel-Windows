@@ -155,7 +155,17 @@ func gateway(id string)int{
  go func(){_,_=io.Copy(io.Discard,os.Stdin);cancel()}()
  v,e:=vault.New(filepath.Join(os.Getenv("LOCALAPPDATA"),"SecureTunnelWindows"));if e!=nil{return 11}
  protocol,raw,e:=v.Selected(ctx,id);if e!=nil{return 12}
- boot,e:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),session.SecureLookup);if e!=nil{return 13}
+ exe,e:=os.Executable();if e!=nil{return 19}
+ root:=filepath.Dir(exe)
+ lookup:=func(c context.Context,host string)([]netip.Addr,error){
+  resolver:=netip.MustParseAddrPort("1.1.1.1:443")
+  index,err:=network.BestInterface(resolver.Addr());if err!=nil{return nil,err}
+  device,err:=guard.Interface(index);if err!=nil{return nil,err}
+  lease,err:=guard.LeaseRelay(c,root,relayWFPSHA,guard.DualEndpoint{Address:resolver,Physical:device,Transports:guard.TransportTCP},nil,0)
+  if err!=nil{return nil,err};defer lease()
+  return session.SecureLookup(c,host)
+ }
+ boot,e:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),lookup);if e!=nil{return 13}
  a,dns,e:=boot(ctx,protocol,raw);if e!=nil{return 14}
  p,e:=session.Compile(id,protocol,raw,a,dns);if e!=nil{return 15}
  seed:=make([]byte,64);if _,e=rand.Read(seed);e!=nil{return 16}
@@ -163,14 +173,13 @@ func gateway(id string)int{
  l,e:=net.ListenTCP("tcp4",&net.TCPAddr{IP:net.IPv4(127,0,0,1)});if e!=nil{return 17}
  port:=l.Addr().(*net.TCPAddr).Port
  cfg,e:=p.Gateway(secret,probe,port);l.Close();if e!=nil{return 18}
- exe,e:=os.Executable();if e!=nil{return 19}
  // Serialize relay ownership across GUI instances. A losing process
  // cannot release the active process's allowlist on its way out.
- root:=filepath.Dir(exe)
  name,_:=windows.UTF16PtrFromString(`Global\SecureTunnel-GuestRelay-v1`)
  mutex,err:=windows.CreateMutex(nil,false,name)
  if mutex!=0{defer windows.CloseHandle(mutex)}
  if err!=nil{return 26}
+ var outer guard.DualEndpoint
  fence,e:=guard.OpenRelay(root,relayWFPSHA,func(c context.Context,t lifecycle.Profile)(*guard.DualEndpoint,error){
   if c.Err()!=nil||t!=p.Target(){return nil,context.Canceled}
   index,err:=network.BestInterface(p.Endpoint().Addr());if err!=nil{return nil,err}
@@ -178,12 +187,17 @@ func gateway(id string)int{
   tcp,udp:=p.Transport()
   var mask uint32
   if tcp{mask|=guard.TransportTCP};if udp{mask|=guard.TransportUDP}
-  return &guard.DualEndpoint{Address:p.Endpoint(),Physical:device,Transports:mask},nil
+  outer=guard.DualEndpoint{Address:p.Endpoint(),Physical:device,Transports:mask}
+  return &outer,nil
  })
  if e!=nil||fence.Hold(ctx,p.Target())!=nil||fence.VerifyRelay(ctx,p.Target())!=nil{return 27}
  // Revoke the exception on normal shutdown. Retain the block on the
  // relay binary even while idle. Hyper-V ACLs are independent.
  defer fence.Hold(context.Background(),lifecycle.Profile{})
+ private,e:=net.InterfaceByName("vEthernet (AgentLAN)");if e!=nil{return 29}
+ lan,e:=guard.Interface(uint32(private.Index));if e!=nil{return 29}
+ lease,e:=guard.LeaseRelay(ctx,root,relayWFPSHA,outer,&lan,port);if e!=nil{return 30}
+ defer lease()
  done,stop,e:=engine.StartVMGateway(ctx,filepath.Join(root,"SecureTunnel.Relay.exe"),gatewaySHA,cfg);if e!=nil{return 20};defer stop()
  proxy:=&url.URL{Scheme:"socks5",Host:fmt.Sprintf("127.0.0.1:%d",port),User:url.UserPassword("probe",probe)}
  for i:=0;i<15;i++{
