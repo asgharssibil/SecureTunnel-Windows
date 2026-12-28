@@ -30,6 +30,9 @@ def packets(path):
 
 
 def audit(path, token):
+    return audit_packets(packets(path), token)
+
+def audit_packets(frames, token):
     markers = {f'h{m}{n}': f'h{m}{n}-{token}'.encode() for m in 'ut' for n in '12'}
     markers.update({f'hs{n}': f'hs{n}{token}'.encode() for n in '12'})
     guest = {f'g{m}': f'g{m}-{token}-'.encode() for m in 'utd'}
@@ -37,7 +40,7 @@ def audit(path, token):
     controls = collections.Counter()
     seen = collections.Counter()
     total = 0
-    for raw in packets(path):
+    for raw in frames:
         total += 1
         data = raw.lower()
         for key, value in guest.items():
