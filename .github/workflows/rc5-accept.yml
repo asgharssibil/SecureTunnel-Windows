@@ -1,4 +1,4 @@
-name: Independent public controls after disposable peers with shared external exit
+name: Repeat fixed public checks separately for the VM and Windows using the same installer
 on:
   push:
     branches: ['codex/rc5-egress-probes-1228']
@@ -10,12 +10,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['egress']
+        mode: ['eguest', 'ewindows']
     env:
       GUEST_RELEASE: '11'
       ST_LAB_MODE: ${{ matrix.mode }}
     runs-on: ${{ matrix.mode == 'power' && 'windows-2025' || 'windows-2022' }}
-    timeout-minutes: 115
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

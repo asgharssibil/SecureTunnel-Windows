@@ -260,7 +260,8 @@ try {
     Check-Public $false
     $failed=@()
     $scopes=@('Guest','Windows')
-    if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
+    if($env:ST_LAB_MODE -eq 'eguest'){$scopes=@('Guest')}
+    if($env:ST_LAB_MODE -eq 'ewindows' -or $env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
     foreach($scope in $scopes){
         if($scope -eq 'Windows'){
             # Test the Windows client inside the disposable guest. Limit the
@@ -341,7 +342,12 @@ try {
                 }else{
                     $native=Start-Tool $fixture $kind $work
                     $lines=@()
-                    while($line=$native.StandardOutput.ReadLine()){$lines+=$line}
+                    for($i=0;$i -lt 100;$i++){
+                        $read=$native.StandardOutput.ReadLineAsync()
+                        if(!$read.Wait(10000)){throw 'Timed out awaiting private lab input'}
+                        if(!$read.Result){break}
+                        $lines+=$read.Result
+                    }
                     if($native.HasExited -or !$lines.Count){throw 'Peer startup failed'}
                     $profile=$lines -join [Environment]::NewLine
                 }
