@@ -1,4 +1,4 @@
-name: RC4 to RC5 managed firewall migration under persistent Hyper-V ACLs
+name: Compare Windows capture component and export filters using labelled positive controls
 on:
   push:
     branches: ['codex/rc5-resilience-1228']
@@ -13,6 +13,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Validate migration and rejection with a disposable unbooted VM
+      - name: Check isolated source, all NICs, and both export modes
         shell: powershell
-        run: ./scripts/test-network-upgrade.ps1
+        run: ./scripts/capture-selfcheck.ps1
