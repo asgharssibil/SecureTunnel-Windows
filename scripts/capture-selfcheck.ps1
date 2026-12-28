@@ -24,22 +24,18 @@ $pcap=Join-Path $env:RUNNER_TEMP 'ci-check.pcapng'
     }
 try{
     pktmon.exe filter remove|Out-Null
-    foreach($kind in 'ip','ports','default','all'){
+    foreach($kind in 'original','selected','raw','memory','default'){
         pktmon.exe filter remove|Out-Null
         $which="$component"
-        if($kind -eq 'ip'){
-            pktmon.exe filter add TestV4 -d IPv4
-            pktmon.exe filter add TestV6 -d IPv6
-        }
-        if($kind -eq 'ports'){
-            pktmon.exe filter add TestDNS -p 53
-            pktmon.exe filter add TestStun -p 3478
-        }
-        if($kind -eq 'all'){$which='nics';pktmon.exe filter add v4 -d IPv4;pktmon.exe filter add v6 -d IPv6}
-        Write-Output "CHOICE $kind"
-
         $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
-        pktmon.exe start --capture --comp $which --type all --pkt-size 0 --file-name $cap --file-size 16
+        if($kind -eq 'original'){$which='nics'}
+        if($kind -ne 'default'){pktmon.exe filter add TestDNS -p 53}
+        if($kind -notin 'original','default'){pktmon.exe filter add TestStun -p 3478}
+        Write-Output "CHOICE $kind"
+        $params=@('start','--capture','--comp',$which,'--type','flow','--pkt-size','0','--file-name',$cap,'--file-size','128')
+        if($kind -in 'raw','memory','default'){$params+=@('--flags','0x012')}
+        if($kind -in 'memory','default'){$params+=@('--log-mode','memory')}
+        & pktmon.exe @params
         if($LASTEXITCODE){throw 'Capture failed'}
         Start-Sleep 2
         Host-DNS-Control '1'
