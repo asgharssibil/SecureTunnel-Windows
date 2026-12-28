@@ -84,6 +84,8 @@ func retirePreview(exe string) error {
         if err != nil { return err }
         path := filepath.Join(journal, "wfp-policy-v2.dpapi")
         _, dll := previewFiles(exe)
+        relay,e:=guard.OpenRelay(filepath.Dir(exe),previewWFP,nil)
+        if e!=nil||relay.Release(context.Background())!=nil{lease.Close();return errNative}
         // V3 removal covers the V2 subset too. Never discard the journal until readback.
         g,e:=guard.OpenGlobal(dll,previewWFP,exe,path,exe,
             func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,errNative},previewTunnelIdentity)
@@ -106,12 +108,16 @@ type previewFactory struct {
     binaries session.Binaries
     work string
     manager *lifecycle.Manager
-    global bool
+    policy sync.Mutex
 }
 
 func (f *previewFactory) stage(ctx context.Context, p session.Plan) error {
     if ctx.Err()!=nil { return errNative }
-    if f.global && p.Target().Engine!="sing-box" { return errNative }
+    if f.manager.Mode()==lifecycle.Strict {
+        var e error
+        p,e=p.LockedWindows()
+        if e!=nil {return errNative}
+    }
     if previewProbe(p)==nil { return errNative }
     if p.Target().Engine=="WireGuard" && engine.VerifyBinary(f.binaries.WireGuard,previewWG)!=nil { return errNative }
     f.mu.Lock()
@@ -131,6 +137,10 @@ func (f *previewFactory) worker(p lifecycle.Profile) (*session.Factory,error) {
     f.mu.Lock()
     defer f.mu.Unlock()
     if p.ID=="" || f.selected.Target()!=p { return nil,errNative }
+    if f.manager.Mode()==lifecycle.Strict {
+        return session.NewDataVerifiedFactory(f.binaries,f.work,[]session.Plan{f.selected},previewProbe,f.payload,
+            func(g uint64){ go f.manager.ReportFailure(g) })
+    }
     return session.NewFactory(f.binaries,f.work,[]session.Plan{f.selected},previewProbe,
         func(g uint64){ go f.manager.ReportFailure(g) })
 }
@@ -173,10 +183,6 @@ func(f *previewFactory) endpoint(ctx context.Context,p lifecycle.Profile)(*guard
  if tcp{mask|=guard.TransportTCP};if udp{mask|=guard.TransportUDP}
  return &guard.DualEndpoint{Address:addr,Physical:dev,Transports:mask},nil
 }
-type previewBackend struct{ *lifecycle.Manager;global bool }
-func(b previewBackend) GlobalGuard()bool{return b.global}
-func (previewBackend) RoutePreview() bool { return true }
-
 func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool,uint32) {
     status<-svc.Status{State:svc.StartPending,WaitHint:30000}
     exe,err:=previewExecutable()
@@ -191,29 +197,31 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
     ctx,cancel:=context.WithCancel(context.Background())
     defer cancel()
     b,dll:=previewFiles(exe)
-    f:=&previewFactory{binaries:b,work:work,global:s.globalGuard}
+    f:=&previewFactory{binaries:b,work:work}
     path:=filepath.Join(journal,"wfp-policy-v2.dpapi")
-    var g *guard.DualScoped
-    resume:=false
-    if s.globalGuard {
-        g,err=guard.OpenGlobal(dll,previewWFP,exe,path,b.SingBox,f.endpoint,previewTunnelIdentity)
-        if err==nil && g.VerifyAbsent(ctx)!=nil {
-            resume=true
-            err=g.Hold(ctx,lifecycle.Profile{})
-        }
-    } else {
-        g,err=guard.RecoverDualScoped(ctx,dll,previewWFP,exe,path,
-           func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},previewTunnelIdentity)
-    }
-    if err!=nil { return true,43 }
+    keys,err:=guard.ReadDualJournal(path,exe)
+    if err!=nil{return true,43}
+    backend:=&previewBackend{factory:f}
+    backend.global,err=guard.OpenGlobal(dll,previewWFP,exe,path,b.SingBox,f.endpoint,previewTunnelIdentity)
+    if err!=nil{return true,43}
+    backend.bootstrap,err=guard.OpenGlobal(dll,previewWFP,exe,path,exe,f.endpoint,previewTunnelIdentity)
+    if err!=nil{return true,43}
+    backend.scoped,err=guard.NewDualScoped(dll,previewWFP,exe,keys,
+        func(context.Context,lifecycle.Profile)(*guard.DualEndpoint,error){return nil,nil},previewTunnelIdentity)
+    if err!=nil{return true,43}
+    locked,readErr:=loadLock(s.globalGuard)
+    mode,g:=lifecycle.Smart,backend.scoped
+    if locked||readErr!=nil { mode,g=lifecycle.Strict,backend.global }
+    if g.Hold(ctx,lifecycle.Profile{})!=nil {return true,43}
     bounded,done:=context.WithTimeout(ctx,18*time.Second)
     err=session.RecoverNativeSessions(bounded,work,b)
     done()
-    if err!=nil || (!s.globalGuard && g.Release(ctx)!=nil) { return true,44 }
-    f.manager,err=lifecycle.NewWithMode(ctx,g,f,20*time.Second,lifecycle.Smart)
-    if err!=nil || (resume && f.manager.RestoreHold()!=nil) { return true,45 }
+    if err!=nil || (mode!=lifecycle.Strict && g.Release(ctx)!=nil) { return true,44 }
+    f.manager,err=lifecycle.NewWithMode(ctx,g,f,20*time.Second,mode)
+    if err!=nil { return true,45 }
+    backend.Manager=f.manager
     // Endpoint lookup is restricted to fixed-address HTTPS.
-    bootstrap,err:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),session.SecureLookup)
+    bootstrap,err:=session.NewEndpointBootstrap(netip.MustParseAddr("1.1.1.1"),backend.lookupHost)
     if err!=nil { return true,46 }
     stage:=session.Provision(bootstrap,f.stage)
     commands,err:=control.Listen(control.PipeName,s.userSID)
@@ -225,9 +233,10 @@ func (s service) executePreview(requests <-chan svc.ChangeRequest, status chan<-
     results:=make(chan error,2)
     go func(){ results<-control.ServeProvision(ctx,provision,s.userSID,func(ctx context.Context,r control.ProvisionRequest)error{
         if len(r.Original)>65536 || strings.Contains(strings.ReplaceAll(r.Original,"\r\n","\n"),"\r") { return errNative }
+        f.policy.Lock();defer f.policy.Unlock()
         return stage(ctx,r)
     }) }()
-    go func(){ results<-control.RunSessionHost(ctx,commands,s.userSID,previewBackend{f.manager,s.globalGuard},f.lookup,2*time.Second,2*time.Minute) }()
+    go func(){ results<-control.RunSessionHost(ctx,commands,s.userSID,backend,f.lookup,2*time.Second,2*time.Minute) }()
     ready:=svc.Status{State:svc.Running,Accepts:svc.AcceptStop|svc.AcceptShutdown}
     status<-ready
     left:=2
@@ -253,6 +262,6 @@ run:
         case <-tick.C:
         }
     }
-    if !s.globalGuard && code==0 && g.Release(context.Background())!=nil { code=52 }
+    if !backend.GlobalGuard() && code==0 && backend.scoped.Release(context.Background())!=nil { code=52 }
     return code!=0,code
 }

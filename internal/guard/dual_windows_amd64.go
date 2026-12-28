@@ -159,3 +159,11 @@ func(g *DualScoped)VerifyAbsent(ctx context.Context)error{
  if e:=ctx.Err();e!=nil{return e}
  return g.verifyAbsentLocked()
 }
+
+// VerifyHold requires the complete deny policy, with zero endpoint or
+// tunnel exceptions, using the same read-only verification as Commit.
+func(g *DualScoped)VerifyHold(ctx context.Context)error{
+ g.mu.Lock();defer g.mu.Unlock()
+ if e:=ctx.Err();e!=nil{return e}
+ return g.call(g.verify,nil,nil)
+}

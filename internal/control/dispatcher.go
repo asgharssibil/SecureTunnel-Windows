@@ -16,6 +16,7 @@ type Backend interface {
  Switch(context.Context,lifecycle.Profile)error
  Disconnect(bool)error
 }
+type hostGuardController interface { SetHostGuard(context.Context,bool) error }
 type Lookup func(string)(lifecycle.Profile,error)
 type command struct{operation string;profile lifecycle.Profile}
 type Dispatcher struct{
@@ -75,6 +76,11 @@ func(d *Dispatcher) Dispatch(req Request)Response{
   if e!=nil||p.ID!=req.ProfileID{return badResponse("PROFILE_UNAVAILABLE")}
   switch p.Engine{case "AmneziaWG","WireGuard","sing-box":default:return badResponse("PROFILE_UNAVAILABLE")}
   c.profile=p
+ case "host-lock","host-unlock":
+  if req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
+  if _,ok:=d.backend.(hostGuardController);!ok||d.labMode{return badResponse("UNSUPPORTED_OPERATION")}
+  st:=d.backend.Status().State
+  if st!=lifecycle.Disconnected&&st!=lifecycle.Guarded&&st!=lifecycle.Failed{return badResponse("DISCONNECT_FIRST")}
  case "disconnect":
   if req.ProfileID!=""{return badResponse("INVALID_REQUEST")}
  default:return badResponse("UNSUPPORTED_OPERATION")
@@ -98,7 +104,9 @@ func(d *Dispatcher) run(){
   case c:=<-d.pending:
    if d.ctx.Err()!=nil{return}
    var e error
-   if c.operation=="disconnect"{
+   if c.operation=="host-lock"||c.operation=="host-unlock"{
+    e=d.backend.(hostGuardController).SetHostGuard(d.ctx,c.operation=="host-lock")
+   }else if c.operation=="disconnect"{
     // Do not release protection by default. Explicit release needs a
     // qualified product policy and is not exposed by this protocol.
     if b,ok:=d.backend.(interface{DisconnectUser()error});ok{e=b.DisconnectUser()}else{e=d.backend.Disconnect(false)}

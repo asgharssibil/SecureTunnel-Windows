@@ -50,4 +50,6 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; $null = ConvertTo-SecureString "preflight-only" -AsPlainText -Force'
           if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell child security module preflight failed' }
           Write-Host 'PASS native Windows PowerShell child security module preflight'
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
           if('${{ matrix.mode }}' -ne 'fixture'){ ./scripts/real-win11.ps1 }else{ ./scripts/guest-e2e.ps1 }

@@ -20,10 +20,13 @@ import(
  "sync/atomic"
  "securetunnel/windows/internal/engine"
  "securetunnel/windows/internal/network"
+ "securetunnel/windows/internal/guard"
+ "securetunnel/windows/internal/lifecycle"
+ "golang.org/x/sys/windows"
  "securetunnel/windows/internal/session"
  "securetunnel/windows/internal/vault"
 )
-var gatewaySHA string
+var gatewaySHA,relayWFPSHA string
 // Independent public CA bundle for fresh, offline Windows installations.
 // Only the fixed trace URL uses this pool. Nothing is installed system-wide.
 //go:embed trace-roots.pem
@@ -161,17 +164,38 @@ func gateway(id string)int{
  port:=l.Addr().(*net.TCPAddr).Port
  cfg,e:=p.Gateway(secret,probe,port);l.Close();if e!=nil{return 18}
  exe,e:=os.Executable();if e!=nil{return 19}
- done,stop,e:=engine.StartVMGateway(ctx,filepath.Join(filepath.Dir(exe),"sing-box.exe"),gatewaySHA,cfg);if e!=nil{return 20};defer stop()
+ // Serialize relay ownership across GUI instances. A losing process
+ // cannot release the active process's allowlist on its way out.
+ root:=filepath.Dir(exe)
+ name,_:=windows.UTF16PtrFromString(`Global\SecureTunnel-GuestRelay-v1`)
+ mutex,err:=windows.CreateMutex(nil,false,name)
+ if mutex!=0{defer windows.CloseHandle(mutex)}
+ if err!=nil{return 26}
+ fence,e:=guard.OpenRelay(root,relayWFPSHA,func(c context.Context,t lifecycle.Profile)(*guard.DualEndpoint,error){
+  if c.Err()!=nil||t!=p.Target(){return nil,context.Canceled}
+  index,err:=network.BestInterface(p.Endpoint().Addr());if err!=nil{return nil,err}
+  device,err:=guard.Interface(index);if err!=nil{return nil,err}
+  tcp,udp:=p.Transport()
+  var mask uint32
+  if tcp{mask|=guard.TransportTCP};if udp{mask|=guard.TransportUDP}
+  return &guard.DualEndpoint{Address:p.Endpoint(),Physical:device,Transports:mask},nil
+ })
+ if e!=nil||fence.Hold(ctx,p.Target())!=nil||fence.VerifyRelay(ctx,p.Target())!=nil{return 27}
+ // Revoke the exception on normal shutdown. Retain the block on the
+ // relay binary even while idle. Hyper-V ACLs are independent.
+ defer fence.Hold(context.Background(),lifecycle.Profile{})
+ done,stop,e:=engine.StartVMGateway(ctx,filepath.Join(root,"SecureTunnel.Relay.exe"),gatewaySHA,cfg);if e!=nil{return 20};defer stop()
  proxy:=&url.URL{Scheme:"socks5",Host:fmt.Sprintf("127.0.0.1:%d",port),User:url.UserPassword("probe",probe)}
  for i:=0;i<15;i++{
   select{case <-ctx.Done():return 0;case <-done:return 21;case <-time.After(500*time.Millisecond):}
   ip:=exitIP(ctx,proxy);if ip==""{continue}
   select{case <-done:return 21;default:}
   // Only a private inherited pipe receives this short-lived guest key.
+  if fence.VerifyRelay(ctx,p.Target())!=nil{return 28}
   if _,e=fmt.Fprintln(os.Stdout,secret+" "+ip);e!=nil{return 22}
   for{
    select{case <-ctx.Done():return 0;case <-done:return 23;case <-time.After(15*time.Second):}
-   if exitIP(ctx,proxy)!=ip{return 24}
+   if fence.VerifyRelay(ctx,p.Target())!=nil||exitIP(ctx,proxy)!=ip{return 24}
   }
  }
  return 25

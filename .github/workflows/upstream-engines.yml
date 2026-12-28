@@ -193,7 +193,7 @@ jobs:
             installer-output/SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
             installer-output/SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
       - name: Upload non-installable development bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -202,7 +202,7 @@ jobs:
             SecureTunnel-Windows-x64-development.zip
             SecureTunnel-Windows-x64-development.zip.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
   awg-peer:
     runs-on: windows-2022
@@ -240,7 +240,7 @@ jobs:
 
   installed-guest:
     needs: amnezia
-    if: github.ref == 'refs/heads/codex/win11-rc4-20261227' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]'))
+    if: (github.ref == 'refs/heads/codex/win11-rc4-20261227' || github.ref == 'refs/heads/codex/rc5-guest-host-1228') && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[guest]'))
     uses: ./.github/workflows/guest-e2e.yml
     secrets:
       DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}

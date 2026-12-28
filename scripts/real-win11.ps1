@@ -348,7 +348,7 @@ try {
     # Kill only the installed relay process serving the expected Hyper-V port.
     $listener=Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 7890 -State Listen
     $worker=Get-Process -Id $listener.OwningProcess
-    if($worker.Path -ne (Join-Path $root 'sing-box.exe')){throw 'Unexpected relay process'}
+    if($worker.Path -ne (Join-Path $root 'SecureTunnel.Relay.exe')){throw 'Unexpected relay process'}
     $worker.Kill()
     Start-Sleep 8
     Observe 'host relay crash' $false 3

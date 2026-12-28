@@ -29,9 +29,8 @@ func(m *Manager)RestoreHold()error{
  m.publish(Guarded,"RECOVERED",Profile{})
  return nil
 }
-func(m *Manager)Mode()KillMode{return m.mode}
-// Mode is immutable for the lifetime of the manager. The service must stop
-// and reconcile its journal before changing modes; no live implicit release.
+func(m *Manager)Mode()KillMode{m.mu.RLock();defer m.mu.RUnlock();return m.mode}
+// Mode changes are serialized by ChangeHostPolicy. Disconnect never disarms Strict.
 func(m *Manager)DisconnectUser()error{
  m.operation.Lock();defer m.operation.Unlock()
  return m.disconnectLocked(m.mode!=Strict)

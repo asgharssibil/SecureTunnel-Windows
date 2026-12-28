@@ -46,7 +46,10 @@ public partial class MainWindow : Window
     private void UpdateControls(){
         if(ConnectButton==null||DisconnectButton==null||ConnectionProfile==null)return;
         if(Scope==null||VmName==null)return;
-        Scope.IsEnabled=guestCancel==null&&!serviceBusy&&serviceState=="Disconnected";
+        bool idle=serviceState is "Disconnected" or "Guarded" or "Error";
+        HostLock.IsEnabled=routePreview&&!busy&&!serviceBusy&&!profilesBusy&&idle;
+        HostLock.IsChecked=routePreview?globalGuard:null;
+        Scope.IsEnabled=guestCancel==null&&!serviceBusy&&idle;
         VmName.IsEnabled=guestCancel==null;
         ConnectionProfile.IsEnabled=guestCancel==null;
         if(guestCancel!=null){
@@ -63,11 +66,16 @@ public partial class MainWindow : Window
         // Never initiate a connection until the selected profile has been
         // accepted by the authenticated service.
         if(profilesBusy)return;
-        if(Scope.SelectedIndex==0&&serviceState=="Disconnected"){await ConnectGuest(p);return;}
+        if(Scope.SelectedIndex==0){
+            if(globalGuard){GuestState.Text="VM offline · Windows is locked. Choose Entire Windows or turn off the host lock to use the independent VM relay.";return;}
+            if(serviceState=="Disconnected")await ConnectGuest(p);
+            else GuestState.Text="VM offline · disconnect the Windows tunnel first.";
+            return;
+        }
         if(Scope.SelectedIndex!=1||guestCancel!=null)return;
         if(routePreview){
-            string extra=p.Protocol=="WireGuard"?"Requires the signed WireGuard client available in setup.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
-            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. IP verification uses 1.1.1.1. WireGuard and AmneziaWG require both default routes and tunnel addresses. {(globalGuard?"System-wide filters can block all networking until Disconnect or uninstall. Use only in an isolated VM.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            string extra=globalGuard?"Protected mode uses the bundled transport.":p.Protocol=="WireGuard"?"Requires the signed WireGuard client available in setup.":p.Protocol=="AmneziaWG"?"Uses the bundled AmneziaWG worker.":"Proxy DNS uses 1.1.1.1 via the tunnel.";
+            if(MessageBox.Show(this,$"Start {p.Protocol} with this profile? Windows routes may change. IP verification uses 1.1.1.1. WireGuard and AmneziaWG require both default routes and tunnel addresses. {(globalGuard?"The host stays locked after Disconnect. Turn off Windows Kill Switch to restore direct access.":"No system-wide kill switch.")} {extra}","Native VPN preview",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
             if(busy||serviceBusy||!routePreview)return;
         }
         pendingInfo=null;
@@ -80,11 +88,24 @@ public partial class MainWindow : Window
         }catch{CommandState.Text="Profile provisioning unavailable.";}
         finally{profilesBusy=false;UpdateControls();}
     }
+    private async void ToggleHostLock(object sender,RoutedEventArgs e){
+        HostLock.IsChecked=globalGuard;
+        if(!routePreview||busy||serviceBusy||profilesBusy)return;
+        bool enable=!globalGuard;
+        string message=enable?
+            "Block the entire Windows host until an Entire Windows tunnel is available? This persists across Disconnect and restart. It can interrupt LAN, remote access and VM sessions. Use a local console.":
+            "Restore ordinary Windows internet access? The Hyper-V VM rules remain in place.";
+        if(MessageBox.Show(this,message,"Windows Kill Switch",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        if(busy||serviceBusy||!routePreview||globalGuard==enable)return;
+        pendingInfo=null;
+        if(enable&&guestCancel!=null)guestCancel.Cancel();
+        await SendAsync(enable?"host-lock":"host-unlock",null);
+    }
     private async void DisconnectClick(object sender,RoutedEventArgs e){
         if(guestCancel!=null){guestCancel.Cancel();return;}
         if(!CanOperate||busy||serviceBusy||profilesBusy)return;
         pendingInfo=null;
-        if(globalGuard&&MessageBox.Show(this,"Release system filters and allow direct internet access?","Disconnect",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+
         await SendAsync("disconnect",null);
     }
     // Do not let a timer status request occupy the command slot between
@@ -101,7 +122,7 @@ public partial class MainWindow : Window
             labAvailable=reply.LabMode;
             serviceBusy=reply.Busy;
             serviceState=reply.State;
-            if(reply.State=="Connected")CheckHostExit(reply.Engine,reply.Generation);
+            if(reply.State=="Connected"&&!reply.Busy)CheckHostExit(reply.Engine,reply.Generation);
             else {hostEpoch=null;HostExit.Text="";}
             // The development/scoped host may report a route connection but
             // it must never be shown as a protected user VPN.
@@ -114,7 +135,7 @@ public partial class MainWindow : Window
                     "Guarded"=>"Tunnel stopped",
                     _=>reply.State
                 });
-                ProtectionState.Text=globalGuard?(reply.State=="Guarded"?"System filters held. Disconnect restores direct access.":reply.State=="Connected"?"System filters enabled. Internet and leak checks unverified.":reply.State=="Disconnected"?"System filters off. Select a proxy profile.":"System filter status unknown."):"Service-only guard. System-wide kill switch off.";
+                ProtectionState.Text=reply.Busy?"Host · applying policy…":globalGuard?(reply.State=="Guarded"?"Host · Windows Kill Switch ON · direct internet blocked":reply.State=="Connected"?"Host · Windows Kill Switch ON · tunnel permitted":"Host · lock requested · filter status unverified"):"Host · Windows Kill Switch OFF";
                 CommandState.Text=reply.ErrorCode!=null?"Service diagnostic: "+reply.ErrorCode:reply.Busy?"Operation in progress...":pendingInfo??"WireGuard requires the bundled signed client.";
                 return;
             }

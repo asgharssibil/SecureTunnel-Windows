@@ -350,7 +350,13 @@ try {
 
         # No proxy variables. The host supplies a temporary authenticated
         # guest tunnel via PowerShell Direct only after VPN verification.
-        Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses '1.1.1.1'
+        # Never configure a public DNS server on the underlay. STGuest sets
+        # its own resolver on the TUN. The host ACL enforces isolation even
+        # when this extra defense is removed by a guest administrator.
+        Set-DnsClient -InterfaceIndex $nic.ifIndex -RegisterThisConnectionsAddress $false
+        foreach($proto in 'UDP','TCP'){
+            New-NetFirewallRule -DisplayName "SecureTunnel underlay DNS $proto" -InterfaceAlias $nic.Name -Direction Outbound -Protocol $proto -RemotePort 53 -Action Block -Profile Any | Out-Null
+        }
         $policy='HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
         New-Item $policy -Force | Out-Null
         foreach($key in 'fDisableCdm','fDisableClip','fDisableCpm','fDisablePNPRedir'){
@@ -493,7 +499,10 @@ function Finish-Install {
         Invoke-Command -VMId $vm.Id -Credential $cred -ArgumentList $userSecure -ErrorAction Stop -ScriptBlock {
             param([securestring]$pw)
             $ErrorActionPreference='Stop'
-            $u=New-LocalUser -Name 'Workspace' -Password $pw -Description 'Standard desktop account'
+            $u=Get-LocalUser -Name 'Workspace' -ErrorAction SilentlyContinue
+            if(!$u){$u=New-LocalUser -Name 'Workspace' -Password $pw -Description 'Standard desktop account'}
+            elseif($u.Description -ne 'Standard desktop account'){throw 'Unmanaged guest account'}
+            else{Set-LocalUser -Name 'Workspace' -Password $pw}
             $users=Get-LocalGroup -SID 'S-1-5-32-545'
             if(!(Get-LocalGroupMember $users.Name|Where-Object {$_.SID -eq $u.SID})){Add-LocalGroupMember $users.Name -Member $u}
             $admins=Get-LocalGroup -SID 'S-1-5-32-544'
@@ -509,7 +518,7 @@ function Finish-Install {
     $null=New-Item $saved -ItemType Directory -Force
     if((Get-Item -LiteralPath $saved).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected credentials directory'}
     $cred.Password|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("guest-"+$vm.Id+".dpapi")) -Encoding ASCII
-    if($Role -eq 'Agent'){Remove-Item -LiteralPath $pending -Force}
+    if($Role -eq 'Agent'){$userSecure|ConvertFrom-SecureString|Set-Content (Join-Path $saved ("user-"+$vm.Id+".dpapi")) -Encoding ASCII}
     Stop-VM -VM $vm -Confirm:$false
     $vm = Get-VM -Id $vm.Id
     if ($vm.State -ne 'Off') { throw 'Guest shutdown was not confirmed.' }
@@ -520,6 +529,11 @@ function Finish-Install {
     $label = if ($Role -eq 'Lab') { 'pre-test ' } else { 'clean install ' }
     $label += (Get-Date -Format 'yyyy-MM-dd HH:mm')
     Checkpoint-VM -VM $vm -SnapshotName $label -Confirm:$false
+    if($Role -eq 'Agent'){
+        & "$PSHOME\powershell.exe" -NoProfile -File $network -Action Verify -VMName $Name -SwitchName $SwitchName
+        if($LASTEXITCODE){throw 'Isolation recheck failed. The VM remains off.'}
+        Remove-Item -LiteralPath $pending -Force
+    }
     Start-VM -VM $vm
 
     Write-Host ''

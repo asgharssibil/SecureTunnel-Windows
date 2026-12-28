@@ -333,7 +333,7 @@ try {
                     if($kind -eq 'ss' -and (Test-Path $ready)){
                         $proc=(Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 7890 -State Listen).OwningProcess
                         $worker=Get-Process -Id $proc
-                        if($worker.Path -ne $engine){throw 'Unexpected engine'}
+                        if($worker.Path -ne (Join-Path $root 'SecureTunnel.Relay.exe')){throw 'Unexpected engine'}
                         $worker.Kill()
                         Write-Output 'Injected termination of the verified guest relay'
                         Start-Sleep 7

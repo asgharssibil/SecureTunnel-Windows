@@ -45,9 +45,9 @@ DWORD DeleteOwned(HANDLE h,const Keys& k,const GUID& id){
 }
 // Use a deterministic 64-bit weight rather than a BFE-assigned range.
 UINT64 ExactWeight(UINT8 range){return static_cast<UINT64>(range)<<60;}
-DWORD Add(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,FWP_ACTION_TYPE action,uint8_t weight,FWPM_FILTER_CONDITION0* c,uint32_t n){
+DWORD Add(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,FWP_ACTION_TYPE action,uint8_t weight,FWPM_FILTER_CONDITION0* c,uint32_t n,UINT32 flags=FWPM_FILTER_FLAG_PERSISTENT){
  FWPM_FILTER0 f{};f.filterKey=id;f.displayData.name=const_cast<wchar_t*>(owner);
- f.flags=FWPM_FILTER_FLAG_PERSISTENT;f.layerKey=layer;f.subLayerKey=k.sublayer;
+ f.flags=flags;f.layerKey=layer;f.subLayerKey=k.sublayer;
  f.action.type=action;UINT64 exact=ExactWeight(weight);f.weight.type=FWP_UINT64;f.weight.uint64=&exact;
  f.numFilterConditions=n;f.filterCondition=c;
  return FwpmFilterAdd0(h,&f,nullptr,nullptr);
@@ -163,13 +163,13 @@ bool EqualCondition(const FWPM_FILTER_CONDITION0& a,const FWPM_FILTER_CONDITION0
 // Verify complete condition values, not just condition count. WFP may
 // normalize the order of conditions, so compare a one-to-one set.
 DWORD VerifyExact(HANDLE h,const Keys& k,const GUID& id,const GUID& layer,
- FWP_ACTION_TYPE action,UINT8 weight,const FWPM_FILTER_CONDITION0* conditions,UINT32 count,bool present){
+ FWP_ACTION_TYPE action,UINT8 weight,const FWPM_FILTER_CONDITION0* conditions,UINT32 count,bool present,UINT32 flags=FWPM_FILTER_FLAG_PERSISTENT){
  FWPM_FILTER0* f=nullptr;DWORD e=FwpmFilterGetByKey0(h,&id,&f);
  if(!present&&e==FWP_E_FILTER_NOT_FOUND)return 0;
  if(e)return e;
  bool ok=present&&f&&count<=5&&IsEqualGUID(f->subLayerKey,k.sublayer)&&IsEqualGUID(f->layerKey,layer)&&
  f->displayData.name&&wcscmp(f->displayData.name,owner)==0&&f->action.type==action&&
- (f->flags&~FWPM_FILTER_FLAG_INDEXED)==FWPM_FILTER_FLAG_PERSISTENT&&
+ (f->flags&~FWPM_FILTER_FLAG_INDEXED)==flags&&
  f->weight.type==FWP_UINT64&&f->weight.uint64&&*f->weight.uint64==ExactWeight(weight)&&
  f->effectiveWeight.type==FWP_UINT64&&f->effectiveWeight.uint64&&*f->effectiveWeight.uint64==ExactWeight(weight)&&
  f->numFilterConditions==count&&(count==0||f->filterCondition);
@@ -283,16 +283,26 @@ DWORD DeleteDual(HANDLE h,const DualTunnelKeys& k){
  if((e=DeleteOwned(h,k.base.base,k.udp4)))return e;
  return DeleteOwned(h,k.base.base,k.udp6);
 }
+// Boot filters and BFE persistent filters cannot share a filter key or
+// flag. Derive separate keys in the same journaled sublayer and include
+// both in each transaction, verification and explicit removal.
+GUID BootKey(const GlobalLayeredKeys& k, unsigned index){
+ GUID id=k.ale.base.base.sublayer;
+ id.Data1 ^= 0x53544200u + index;
+ return id;
+}
 bool validLayeredKeys(const GlobalLayeredKeys& k){
  if(!validDualKeys(k.ale))return false;
- const GUID* all[25]={&k.ale.base.base.sublayer,&k.ale.base.base.block4,&k.ale.base.base.block6,
+ const GUID boot[]={BootKey(k,0),BootKey(k,1)};
+ const GUID* all[27]={&k.ale.base.base.sublayer,&k.ale.base.base.block4,&k.ale.base.base.block6,
   &k.ale.base.base.permit4,&k.ale.base.base.permit6,&k.ale.base.tunnel4,&k.ale.base.tunnel6,&k.ale.udp4,&k.ale.udp6};
- unsigned n=9;
+ unsigned n=9;all[n++]=&boot[0];all[n++]=&boot[1];
  for(const auto& row:k.transport)for(const auto& id:row)all[n++]=&id;
  for(unsigned i=0;i<n;i++){if(!nonzero(*all[i]))return false;for(unsigned j=0;j<i;j++)if(IsEqualGUID(*all[i],*all[j]))return false;}
  return true;
 }
 DWORD DeleteTransport(HANDLE h,const GlobalLayeredKeys& k){
+ for(unsigned i=0;i<2;++i){DWORD e=DeleteOwned(h,k.ale.base.base,BootKey(k,i));if(e)return e;}
  for(const auto& row:k.transport)for(const auto& id:row){DWORD e=DeleteOwned(h,k.ale.base.base,id);if(e)return e;}
  return 0;
 }
@@ -342,6 +352,13 @@ DWORD DualPolicy(const DualTunnelKeys& k,const wchar_t* scope,const Endpoint* ep
  if((e=rule(k.base.tunnel4,FWPM_LAYER_ALE_AUTH_CONNECT_V4,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
  if((e=rule(k.base.tunnel6,FWPM_LAYER_ALE_AUTH_CONNECT_V6,FWP_ACTION_PERMIT,14,tc,count,tunnel!=nullptr)))return e;
  if(layered){
+  for(unsigned i=0;i<2;++i){
+   const auto& layer=i?FWPM_LAYER_OUTBOUND_IPPACKET_V6:FWPM_LAYER_OUTBOUND_IPPACKET_V4;
+   auto key=BootKey(*layered,i);
+   e=verify?VerifyExact(s.h,base,key,layer,FWP_ACTION_BLOCK,1,nullptr,0,true,FWPM_FILTER_FLAG_BOOTTIME):
+            Add(s.h,base,key,layer,FWP_ACTION_BLOCK,1,nullptr,0,FWPM_FILTER_FLAG_BOOTTIME);
+   if(e)return e;
+  }
   // Transport-layer rules also cover packets of already-established flows.
   // Microsoft's layer-specific condition table permits remote IP/port,
   // protocol and local interface at these four layers, but NOT ALE_APP_ID.
@@ -438,6 +455,7 @@ DWORD VerifyGlobalLayeredAbsent(const GlobalLayeredKeys& k){
   return code==FWP_E_FILTER_NOT_FOUND?0:(code?code:ERROR_ALREADY_EXISTS);
  };
  for(auto id:ids)if((e=absent(*id)))return e;
+ for(unsigned i=0;i<2;++i)if((e=absent(BootKey(k,i))))return e;
  for(const auto& row:k.transport)for(const auto& id:row)if((e=absent(id)))return e;
  return tx.Commit();
 }

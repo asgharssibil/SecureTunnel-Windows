@@ -1,6 +1,6 @@
 ; Preview. Native route support is optional and requires separate connection consent.
 #define AppName "SecureTunnel Windows Development"
-#define AppVersion "0.4.0-rc4"
+#define AppVersion "0.4.0-rc5"
 [Setup]
 AppId={{74E26A90-5D2F-4690-9C51-147B58BC3C1D}
 AppName={#AppName}
@@ -23,11 +23,12 @@ UninstallDisplayIcon={app}\SecureTunnel.Desktop.exe
 CloseApplications=no
 RestartApplications=no
 UsePreviousAppDir=no
+UsePreviousTasks=no
 [Files]
 Source: "..\bundle-dev\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Tasks]
 Name: "wgclient"; Description: "Install signed WireGuard client if missing (shared Windows component)"; Flags: unchecked
-Name: "globalguard"; Description: "System-wide kill switch (isolated VM only, proxy profiles only, may block all network access until Disconnect or uninstall)"; Flags: unchecked
+Name: "globalguard"; Description: "Start with Windows Kill Switch ON (blocks host internet until protected connection, persists after Disconnect, use local console)"; Flags: unchecked
 Name: "native"; Description: "VPN service (included in interactive setup)"; Flags: unchecked; Check: WizardSilent
 ; Only offered on Windows Pro/Enterprise/Education where Hyper-V is not installed yet. Silent installs
 ; (CI) skip it unless /EnableHyperV=1 is passed. It changes a Windows feature and needs a restart.

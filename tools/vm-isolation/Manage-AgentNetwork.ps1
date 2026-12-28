@@ -236,7 +236,7 @@ function Invoke-Setup {
         if ($prior.Group -ne $RuleGroup) { throw 'Firewall rule name already in use.' }
         $prior | Remove-NetFirewallRule -Confirm:$false
     }
-    $app=Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'sing-box.exe'
+    $app=Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'SecureTunnel.Relay.exe'
     New-NetFirewallRule -Program $app -Name $RuleName -DisplayName "SecureTunnel agent proxy ($SwitchName)" -Group $RuleGroup `
         -Direction Inbound -Action Allow -Protocol TCP -LocalAddress $HostAddress -LocalPort $ProxyPort `
         -RemoteAddress $VMAddress -InterfaceAlias $HostAlias -Profile Any | Out-Null
@@ -256,6 +256,10 @@ function Assert-ProxyAcl([object[]]$Rules) {
         $deny = @($Rules | Where-Object { $_.Direction -eq $d -and $_.Action -eq 'Deny' -and $_.Weight -eq 1 })
         if ($allow.Count -ne 1 -or $deny.Count -ne 1) { throw "Missing $d ACL." }
         $a = $allow[0]
+        if ("$($a.LocalPort)" -notin '','Any','*') { throw 'Unexpected relay source port.' }
+        foreach($entry in $a,$deny[0]){
+            if($entry.PSObject.Properties['Stateful'] -and "$($entry.Stateful)" -in 'True','On','1'){throw 'Unexpected stateful VM rule.'}
+        }
         if ($a.Protocol -notin 'TCP','6' -or "$($a.RemotePort)" -ne "$ProxyPort" -or
             $a.RemoteIPAddress -notin $HostAddress,"$HostAddress/32" -or
             $a.LocalIPAddress -notin $VMAddress,"$VMAddress/32") { throw "Unexpected $d proxy ACL." }

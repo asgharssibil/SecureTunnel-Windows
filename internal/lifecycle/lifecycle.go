@@ -192,6 +192,6 @@ func(m *Manager) Monitor(ctx context.Context,interval time.Duration)error{
  if interval<250*time.Millisecond||interval>time.Minute{return errors.New("invalid monitoring interval")}
  t:=time.NewTicker(interval);defer t.Stop()
  for{select{case <-ctx.Done():return nil;case <-t.C:
-  s:=m.Status();if s.State==Connected{m.CheckCurrent(s.Generation)}
+  s:=m.Status();if s.State==Connected{m.CheckCurrent(s.Generation)}else if m.Mode()==Strict{m.checkIdleHold()}
  }}
 }

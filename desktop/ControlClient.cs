@@ -7,7 +7,7 @@ internal record ControlReply(string State,string Protection,bool CanConnect,bool
 internal static class ControlClient
 {
     public static async Task<ControlReply> RequestAsync(string operation,string? id,CancellationToken token){
-        if(operation is not ("status" or "connect" or "switch" or "disconnect"))throw new InvalidDataException();
+        if(operation is not ("status" or "connect" or "switch" or "disconnect" or "host-lock" or "host-unlock"))throw new InvalidDataException();
         if(operation is "connect" or "switch"){
             if(id==null||id.Length!=32||id.Any(c=>!(c is >= '0' and <= '9' or >= 'a' and <= 'f')))throw new InvalidDataException();
         }else if(id!=null)throw new InvalidDataException();
