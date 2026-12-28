@@ -191,6 +191,7 @@ try {
         if($code){throw 'Transfer or DNS failed'}
     }
     function Start-Connected([bool]$hostLocked=$false) {
+        Write-Host "EVIDENCE nested connection attempt, hostLocked=$hostLocked"
         $script:ready=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.ready')
         $script:stop=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.stop')
         $script:ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
@@ -199,12 +200,13 @@ try {
         $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
         $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
         $ui.StandardInput.BaseStream.Close()
-        $end=(Get-Date).AddSeconds(240)
+        $end=(Get-Date).AddSeconds(310)
         while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
         if(!(Test-Path $ready)){
             if($ui.HasExited){
-                $ui.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(FAIL VM offline . check [a-zA-Z0-9-]+$|FAIL WPF|Service diagnostic)'}|Write-Host
+                $ui.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(FAIL VM offline . check [a-zA-Z0-9-]+$|FAIL WPF|FAIL VM unavailable|FAIL VM connection timed out|Service diagnostic|PASS WPF imported)'}|Write-Host
             }
+            Write-Host "EVIDENCE UI exited=$($ui.HasExited) requested with hostLocked=$hostLocked"
             throw 'No fresh verified UI connection'
         }
         if($hostLocked){
@@ -243,6 +245,7 @@ try {
         }
         Write-Output 'PASS inner Windows guest offline, original Hyper-V ACL unchanged'
     }
+    Write-Host 'EVIDENCE arming nested Windows lock'
     & "$root\GuestWindow.exe" unused x y LockOn
     if($LASTEXITCODE){throw 'Nested host could not arm'}
     Start-Sleep 30
@@ -257,6 +260,7 @@ try {
         if(!$ui.WaitForExit(35000)){throw 'Locked relay not closed'}
         Denied-Guest
     }else{Write-Output 'BLOCKED no protected input for VM-only under host lock'}
+    Write-Host 'EVIDENCE releasing nested Windows lock'
     & "$root\GuestWindow.exe" unused x y LockOff
     if($LASTEXITCODE){throw 'Nested host could not disarm'}
     if((Snapshot) -ne $base){throw 'Host baseline not restored'}

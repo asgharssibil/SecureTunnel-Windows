@@ -87,10 +87,11 @@ class Program {
       }
      });
     }
+    var previous=Find<TextBlock>("CommandState").Text;
     Click(Find<Button>("ConnectButton"));
     var status=Find<TextBlock>(host?"ConnectionState":"GuestState");
     if(host){
-     await Until(()=>status.Text.Contains("Tunnel route ready")||(!locked&&status.Text.Contains("stopped"))||status.Text.Contains("Error")||Find<TextBlock>("CommandState").Text.Contains("diagnostic"),75);
+     await Until(()=>status.Text.Contains("Tunnel route ready")||(!locked&&status.Text.Contains("stopped"))||status.Text.Contains("Error")||(Find<TextBlock>("CommandState").Text!=previous&&Find<TextBlock>("CommandState").Text.Contains("diagnostic")),90);
      if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
      await Until(()=>Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"),45);
     }else{

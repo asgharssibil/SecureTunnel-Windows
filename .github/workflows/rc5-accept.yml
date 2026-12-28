@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['capture', 'upgrade']
+        mode: ["power","capture","upgrade"]
     env:
       GUEST_RELEASE: '11'
       ST_LAB_MODE: ${{ matrix.mode }}
@@ -41,13 +41,13 @@ jobs:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52277777797
+          run-id: 52281900014
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: isolated-test-peer
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52277777797
+          run-id: 52281900014
       - name: Retrieve the RC4 baseline
         if: matrix.mode == 'upgrade'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -66,7 +66,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
-          if((Get-FileHash $setup.FullName).Hash -ne '5e112cddc2a77be49fc6841d73e4e277fab2334067dd6e250edf312a964fb64a'){throw 'Installer hash mismatch'}
+          if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Installer hash mismatch'}
           switch($env:ST_LAB_MODE){
             'browser' { ./scripts/real-win11.ps1 }
             'link' { ./scripts/real-win11.ps1 }
