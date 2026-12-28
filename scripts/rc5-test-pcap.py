@@ -19,8 +19,8 @@ def make(marker,src=False,vlan=False,wire=0):
 markers=[f'h{m}{n}-{t}.example.com.' for m in 'ut' for n in '12']+[f'hs{n}{t}0' for n in '12']
 pos=[make(m,vlan=n%2) for n,m in enumerate(markers)]
 def test(raw,code):
- with tempfile.NamedTemporaryFile() as f:
-  f.write(sh+raw);f.flush()
+ with tempfile.TemporaryDirectory() as d:
+  with open(os.path.join(d,'probe.pcapng'),'wb') as f:f.write(sh+raw)
   with contextlib.redirect_stdout(io.StringIO()):
    try:a=probe.audit(f.name,t)
    except ValueError:a=2
