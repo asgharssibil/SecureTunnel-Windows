@@ -601,6 +601,7 @@ try {
         }
         if(!$connected){throw 'No established native engine connection to a public VPN endpoint'}
         Write-Output 'PASS installed Windows engine connected directly to public endpoint on original port using unmodified profile'
+        . (Join-Path $PSScriptRoot 'rc5-diagnose.ps1')
         Observe 'Windows direct' $true 4
         Measure-UDP 'Whole Windows'
         $result=Invoke-Command -Session $session -ScriptBlock {

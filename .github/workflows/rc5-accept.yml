@@ -1,7 +1,7 @@
-name: RC5 installer / external component, host lock and nested reboot
+name: Resolve host system DNS failures on a disposable Windows 11 installation
 on:
   push:
-    branches: ['codex/rc5-accept-1228']
+    branches: ['codex/rc5-resolver-1228']
 permissions:
   contents: read
   actions: read
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['capture', 'lock', 'power']
+        mode: ['lock']
     env:
       GUEST_RELEASE: '11'
       ST_LAB_MODE: ${{ matrix.mode }}
@@ -31,40 +31,34 @@ jobs:
             $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
             if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
           }
-          if($env:ST_LAB_MODE -eq 'capture'){
+          if($env:ST_LAB_MODE -in 'capture','upgrade'){
             . .\scripts\rc5-nic.ps1
             Get-WitnessComponent
             python -m py_compile scripts/rc5-witness.py
           }
-      - name: Wait for the exact build to upload its immutable installer
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for($i=0;$i -lt 50;$i++){
-            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775 | ConvertFrom-Json
-            if($build.head_sha -ne '99996e766d22ce83040715d190dccfdd8a22fee6'){throw 'Build revision changed'}
-            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775/artifacts | ConvertFrom-Json
-            if($artifacts.artifacts.name -contains 'SecureTunnel-Windows-x64-DEVELOPMENT-Setup'){exit 0}
-            if($build.status -eq 'completed'){throw 'BLOCKED installer absent'}
-            Start-Sleep 20
-          }
-          throw 'BLOCKED installer timeout'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52235162775
+          run-id: 52277777797
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: isolated-test-peer
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52235162775
+          run-id: 52277777797
+      - name: Retrieve the RC4 baseline
+        if: matrix.mode == 'upgrade'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: old-setup
+          github-token: ${{ github.token }}
+          run-id: 52013505722
       - name: Test installed x64 binaries on Windows 11
         env:
-          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'power' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
         shell: powershell
         run: |
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
@@ -72,7 +66,11 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
+          if((Get-FileHash $setup.FullName).Hash -ne '5e112cddc2a77be49fc6841d73e4e277fab2334067dd6e250edf312a964fb64a'){throw 'Installer hash mismatch'}
           switch($env:ST_LAB_MODE){
+            'browser' { ./scripts/real-win11.ps1 }
+            'link' { ./scripts/real-win11.ps1 }
+            'upgrade' { ./scripts/rc5-capture.ps1 }
             'lock' { ./scripts/real-win11.ps1 }
             'capture' { ./scripts/rc5-capture.ps1 }
             'power' { ./scripts/powerlab.ps1 }
