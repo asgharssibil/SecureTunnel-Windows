@@ -61,9 +61,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for($i=0;$i -lt 50;$i++){
-            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52277777797 | ConvertFrom-Json
-            if($build.head_sha -ne '81b0d0a0eb7db87437412fb2d24365d317b5c5e5'){throw 'Build revision changed'}
-            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52277777797/artifacts | ConvertFrom-Json
+            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52281900014 | ConvertFrom-Json
+            if($build.head_sha -ne '5bed8e0f4500fb083655b450679122e5bfce32bd'){throw 'Build revision changed'}
+            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52281900014/artifacts | ConvertFrom-Json
             if($artifacts.artifacts.name -contains 'SecureTunnel-Windows-x64-DEVELOPMENT-Setup'){exit 0}
             if($build.status -eq 'completed'){throw 'BLOCKED installer absent'}
             Start-Sleep 20
@@ -74,7 +74,7 @@ jobs:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52277777797
+          run-id: 52281900014
       - name: Test installed x64 binaries on Windows 11
         env:
           DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
@@ -86,5 +86,5 @@ jobs:
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
           Copy-Item fixture.exe .\dot-setup\fixture.exe
-          if((Get-FileHash $setup.FullName).Hash -ne '5e112cddc2a77be49fc6841d73e4e277fab2334067dd6e250edf312a964fb64a'){throw 'Installer hash mismatch'}
+          if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Installer hash mismatch'}
           ./scripts/guest-e2e.ps1
