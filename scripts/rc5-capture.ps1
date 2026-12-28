@@ -363,7 +363,27 @@ while((Get-Date) -lt $until){
             param($token)
             foreach($kind in 'u','t','d','s'){
               $file="C:\Windows\Temp\DotDns-$token-$kind.count"
-              $total=if(Test-Path $file){@(Get-Content $file).Count}else{0}
+              # The producer appends on a one-second clock. Share its writer
+              # and retry a transient sharing violation. Never substitute zero
+              # for an unreadable or truncated counter file.
+              $total=0
+              if(Test-Path $file){
+                for($attempt=0;$attempt -lt 12;$attempt++){
+                    try{
+                        $stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+                        try{
+                            $reader=[IO.StreamReader]::new($stream)
+                            try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
+                        }finally{$stream.Dispose()}
+                        $total=[regex]::Matches($text,'(?m)^\d{4}-\d{2}-\d{2}T[^\r\n]+Z\r?$').Count
+                        if(!$total -and $text.Length){throw 'Unreadable counter format'}
+                        break
+                    }catch [System.IO.IOException]{
+                        if($attempt -ge 11){throw}
+                        Start-Sleep -Milliseconds 125
+                    }
+                }
+              }
               [pscustomobject]@{Mode=$kind;Count=$total}
             }
         }
@@ -374,7 +394,6 @@ while((Get-Date) -lt $until){
         Start-Sleep -Seconds $seconds
         $after=@(Guest-DNS-Counts)
         foreach($row in $after){
-            $prior=($before|Where-Object Mode -eq $row.Mode).Count
             # Explicitly read per-mode sample count, not array length.
             $prior=[int]($before|Where-Object Mode -eq $row.Mode|Select-Object -ExpandProperty Count)
             $delta=[int]$row.Count-$prior

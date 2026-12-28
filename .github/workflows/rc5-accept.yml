@@ -1,4 +1,4 @@
-name: Confirm selected ISO and recovery from interrupted unattended installation on released EXE
+name: Regression of integrated startup, setup, recovery and capture validation on the same installer
 on:
   push:
     branches: ['codex/rc5-setup-1228']
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ["manual","resume"]
+        mode: ["manual","resume","boot"]
     env:
       GUEST_RELEASE: '11'
       ST_LAB_MODE: ${{ matrix.mode }}
@@ -57,4 +57,6 @@ jobs:
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
           if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Installer hash mismatch'}
-          ./scripts/guest-e2e.ps1
+          python -B scripts/rc5-test-pcap.py
+          if($LASTEXITCODE){throw 'Capture analyzer regression'}
+          if($env:ST_LAB_MODE -eq 'boot'){./scripts/real-win11.ps1}else{./scripts/guest-e2e.ps1}
