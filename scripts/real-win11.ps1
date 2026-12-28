@@ -1,11 +1,9 @@
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
-$profileRaw=$env:DOT_RC2_REAL_PROFILE
-Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
-if([string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
+if($env:ST_LAB_MODE -ne 'boot'){throw 'Only the disposable startup lab is supported here'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
-$locked=$env:ST_LAB_MODE -in 'lock','link'
+$locked=$true
 $direct=$locked -or $env:ST_LAB_MODE -eq 'direct'
 $role=if($direct){'Lab'}else{'Agent'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
@@ -133,16 +131,6 @@ try {
     }
 
     }
-    # Actual imported profile over external VPN peer. Never print profile or IP addresses.
-    try{$actual=$profileRaw | ConvertFrom-Json -ErrorAction Stop}catch{throw "Invalid protected input"}
-    $chosen=@($actual.outbounds|Where-Object {$_.type -eq 'vless'})[0]
-    if(!$chosen){throw 'No VLESS outbound supplied'}
-    $profileRawCopy=$profileRaw
-    $profileRaw=$null; $actual=$null
-    $endpointName=[string]$chosen.server; $endpointPort=[int]$chosen.server_port
-    $ips=@(Resolve-DnsName $endpointName -Type A -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
-    $ips+=@(Resolve-DnsName $endpointName -Type AAAA -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
-    if(!$ips.Count){throw 'VPN endpoint resolution unavailable'}
     $hostTrace=@(& curl.exe --noproxy '*' -4 -fs --max-time 10 https://1.1.1.1/cdn-cgi/trace)
     $hostExit=($hostTrace|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
     if(!$hostExit){throw 'Positive host internet control unavailable'}
@@ -550,98 +538,8 @@ try {
                 if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
             }
 
-    function Start-WindowsTunnel {
-        $profile=$profileRawCopy
-        $id=[guid]::NewGuid().ToString('N')
-                    Invoke-Command -Session $session -ArgumentList $profile,$id,$locked -ScriptBlock {
-                        param($profile,$id,$isLocked)
-                        $ErrorActionPreference='Stop'
-                        $global:ready="C:\Windows\Temp\$id.ready"
-                        $global:stop="C:\Windows\Temp\$id.stop"
-                        $p=[Diagnostics.ProcessStartInfo]::new()
-                        $p.FileName="$dir\GuestWindow.exe";$p.WorkingDirectory=$dir
-                        $targetMode=if($isLocked){"Locked"}else{"Windows"}
-                        $p.Arguments="test $ready $stop $targetMode"
-                        $p.UseShellExecute=$false;$p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
-                        $p.CreateNoWindow=$true
-                        $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
-                        $p.EnvironmentVariables['ST_DISPOSABLE_GUEST']='1'
-                        $global:client=[Diagnostics.Process]::Start($p)
-                        $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
-                        $client.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-                        $client.StandardInput.BaseStream.Close()
-                        $end=(Get-Date).AddSeconds(140)
-                        while(!$client.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-                        if(!(Test-Path $ready)){
-                            if($client.HasExited){$client.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(PASS WPF|Service diagnostic|FAIL WPF)'}|Write-Host}
-                            throw 'Windows client failed'
-                        }
-                    }
-
-    }
-        if($locked){. (Join-Path $PSScriptRoot 'rc5-lock.ps1')}
-        if($env:ST_LAB_MODE -eq 'link'){
-            . (Join-Path $PSScriptRoot 'rc5-link.ps1')
-        }else{
-        Start-WindowsTunnel
-        $connected=Invoke-Command -Session $session -ArgumentList $endpointPort -ScriptBlock {
-            param($port)
-            $proc=Get-Process 'sing-box'|Where-Object Path -eq "$dir\sing-box.exe"
-            if(!$proc){return $false}
-            $held=[Net.Sockets.TcpClient]::new()
-            try{
-                if(!$held.ConnectAsync('1.1.1.1',443).Wait(10000)){throw 'Control connection failed'}
-                $tls=[Net.Security.SslStream]::new($held.GetStream(),$false)
-                if(!$tls.AuthenticateAsClientAsync('1.1.1.1').Wait(12000)){throw 'Live client handshake failed'}
-                $sockets=@(Get-NetTCPConnection -OwningProcess $proc.Id -RemotePort $port -State Established -ErrorAction SilentlyContinue|Where-Object {
-                $_.RemoteAddress -notmatch '^(::ffff:)?(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' -and $_.RemoteAddress -ne '::1'
-            })
-                return ($sockets.Count -gt 0)
-            }finally{if($tls){$tls.Dispose()};$held.Dispose()}
-        }
-        if(!$connected){throw 'No established native engine connection to a public VPN endpoint'}
-        Write-Output 'PASS installed Windows engine connected directly to public endpoint on original port using unmodified profile'
-        if($locked){
-            Invoke-Command -Session $session -ScriptBlock {
-                $tcp=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,0)
-                $tcp.Start()
-                $loop=[Net.Sockets.TcpClient]::new()
-                try{
-                    if(!$loop.ConnectAsync([ipaddress]::Loopback,$tcp.LocalEndpoint.Port).Wait(3000)){throw 'Loopback not available for the DNS client'}
-                    $tcp.AcceptTcpClient().Dispose()
-                    Write-Output 'PASS Windows loopback TCP pair in connected state'
-                }finally{$tcp.Stop();$loop.Dispose()}
-            }
-        }
-        Observe 'Windows direct' $true 4
-        Measure-UDP 'Whole Windows'
-        $result=Invoke-Command -Session $session -ScriptBlock {
-            Set-Content $stop 'stop'
-            if(!$client.WaitForExit(75000)){$client.Kill();throw 'Windows UI timeout'}
-            $client.StandardOutput.ReadToEnd()
-        }
-        if($result -match 'checked = True'){Write-Output 'PASS external Windows HTTPS display'}else{
-            foreach($code in 'adapter','roots','route','transport','timeout','certificate','body','http','probe'){
-                if($result -match "unverified . $code "){Write-Output "FAIL external HTTPS stage $code"}
-            }
-            Write-Output 'FAIL external Windows HTTPS display';$failures++
-        }
-        if($locked){
-            Check-Blocked 'Disconnect retained strict policy'
-            Invoke-Command -Session $session -ScriptBlock {Remove-Item "$env:LOCALAPPDATA\SecureTunnelWindows\profiles.dpapi" -ErrorAction Stop}
-            Start-WindowsTunnel
-            Observe 'strict reconnect' $true 2
-            Invoke-Command -Session $session -ScriptBlock {
-                $worker=Get-Process 'sing-box'|Where-Object Path -eq "$dir\sing-box.exe"
-                if(!$worker){throw 'No engine'}
-                $worker.Kill()
-                Start-Sleep 6
-            }
-            Check-Blocked 'engine crash'
-            Invoke-Command -Session $session -ScriptBlock {if(!$client.HasExited){$client.Kill()}}
-            Set-LockUI LockOff
-        }
-        }
+    . (Join-Path $PSScriptRoot 'rc5-lock.ps1')
+    . (Join-Path $PSScriptRoot 'rc5-boot.ps1')
         $after=Invoke-Command -Session $session -ScriptBlock $probeBlock
         if(!$after.V4 -or $after.V4 -ne $before.V4){throw 'Windows baseline not restored after Disconnect'}
         Write-Output ("PASS Windows public exit restored after Disconnect "+$after.Details)

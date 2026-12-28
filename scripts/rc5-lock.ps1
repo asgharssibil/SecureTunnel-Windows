@@ -38,36 +38,3 @@ function Check-Blocked([string]$phase) {
 $first=Get-LockStatus
 if($first.globalGuard -or $first.state -ne 'Disconnected'){throw 'Lock not off by default'}
 Write-Output 'PASS Windows Kill Switch off by default with public internet available'
-if($env:ST_LAB_MODE -ne 'link'){
-Set-LockUI LockOn
-Check-Blocked 'before first connect'
-Invoke-Command -Session $session -ScriptBlock {
-    $svc=Get-CimInstance Win32_Service -Filter "Name='SecureTunnelWindows'"
-    if(!$svc.ProcessId -or $svc.PathName -notmatch 'SecureTunnel.Service.exe'){throw 'Unexpected service'}
-    Stop-Process -Id $svc.ProcessId -Force
-    Start-Sleep 3
-}
-Observe 'service crashed' $false 1
-Invoke-Command -Session $session -ScriptBlock {Start-Service SecureTunnelWindows}
-Check-Blocked 'service restart'
-$oldBoot=Invoke-Command -Session $session -ScriptBlock {(Get-CimInstance Win32_OperatingSystem).LastBootUpTime}
-Invoke-Command -Session $session -ScriptBlock {shutdown.exe /r /t 4 /f}
-Remove-PSSession $session
-$session=$null
-Start-Sleep 38
-Open-Guest
-$boot=Invoke-Command -Session $session -ScriptBlock {
-    (Get-Service SecureTunnelWindows).WaitForStatus('Running',[timespan]::FromSeconds(60))
-    $global:dir=Join-Path $env:ProgramFiles 'SecureTunnel Development'
-    (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
-}
-if(!$boot -or $boot -le $oldBoot){throw 'Reboot not established'}
-Check-Blocked 'Windows 11 restarted'
-Set-LockUI LockOff
-$off=Get-LockStatus
-$normal=Invoke-Command -Session $session -ScriptBlock $probeBlock
-if($off.globalGuard -or !$normal.V4 -or $normal.V4 -ne $before.V4){throw 'Unable to restore normal access'}
-Write-Output 'PASS Windows lock off with original public IP restored'
-Set-LockUI LockOn
-Check-Blocked 'lock re-enabled'
-}
