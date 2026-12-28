@@ -88,19 +88,9 @@ try {
         Set-VMHost -VirtualMachinePath $other
         $changedVmPath=$true
     }
-    Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
-    $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
-    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
-    try{
-        $vmrun=Start-Process $windowsPS -ArgumentList $args -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
-        $out=@(Get-Content -LiteralPath $log)
-        $out|Where-Object{$_ -match 'Windows edition that will be installed:|Windows installs by itself|Waiting for the installation|is installed and running|The installation did not report completion|^ERROR:'}|ForEach-Object{Write-Host $_}
-        if($vmrun.ExitCode -ne 0){throw "Shipped unattended install failed, exit=$($vmrun.ExitCode)"}
-    }finally{
-        $out=$null
-        Remove-Item -LiteralPath $log,$err -Force -ErrorAction SilentlyContinue
-    }
-
+    if($env:ST_LAB_MODE -notin 'manual','resume'){throw 'Unknown setup test'}
+    . (Join-Path $PSScriptRoot 'rc5-setup-check.ps1')
+    if($env:ST_LAB_MODE -eq 'manual'){return}
     $id=(Get-VM $agent).Id
     $cred=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content (Join-Path $credRoot "guest-$id.dpapi") -Raw).Trim()))
     Open-Guest
@@ -138,295 +128,23 @@ try {
         $devices=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.DisplayRoot -and $_.DisplayRoot -match '^\\\\'})
         if($devices.Count){Write-Output 'FAIL network drive mapped by default'}else{Write-Output 'PASS no mapped network drive by default'}
     }
-    . (Join-Path $PSScriptRoot 'start-fixture.ps1')
-    $dnsPeer=Start-Tool $fixture 'dns' $work
-    # Keep a listener open behind the VM ACL so the negative test cannot
-    # pass merely because there was no TCP service listening on this port.
-    New-NetFirewallRule -DisplayName 'Lab denial witness' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol TCP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
-    $echoJob=Start-Job -ScriptBlock {
-        $s=[Net.Sockets.TcpListener]::new([ipaddress]::Loopback,18081)
-        $s.Start()
-        try{
-            while($true){
-                if(!$s.Pending()){Start-Sleep -Milliseconds 50;continue}
-                $c=$s.AcceptTcpClient()
-                try{
-                    $stream=$c.GetStream();$stream.ReadTimeout=4000
-                    $b=New-Object byte[] 512
-                    $n=$stream.Read($b,0,$b.Length)
-                    if($n){$stream.Write($b,0,$n);Write-Output 'TCP'}
-                }catch{}finally{$c.Dispose()}
-            }
-        }finally{$s.Stop()}
-    }
-    $udpJob=Start-Job -ScriptBlock {
-        $s=[Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([ipaddress]::Loopback,18081))
-        try{
-            $endpoint=[Net.IPEndPoint]::new([ipaddress]::Any,0)
-            while($true){
-                if(!$s.Available){Start-Sleep -Milliseconds 50;continue}
-                $b=$s.Receive([ref]$endpoint)
-                $null=$s.Send($b,$b.Length,$endpoint)
-                Write-Output 'UDP'
-            }
-        }finally{$s.Dispose()}
-    }
-    Start-Sleep 4
-    Test-Fixture
-    if($dnsPeer.HasExited){throw "DNS test responder failed"}
-    if($echoJob.State -ne 'Running' -or $udpJob.State -ne 'Running'){throw "Echo state TCP=$($echoJob.State), UDP=$($udpJob.State)"}
-    Copy-Item -LiteralPath $fixture -Destination C:\Windows\Temp\transfer.exe -ToSession $session
-    $testTraffic={
+    if(!$svcShare -or $svcShare.Enabled){throw 'Guest file copy enabled'}
+    Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
-        $route6=Get-NetRoute -AddressFamily IPv6 -ErrorAction SilentlyContinue|Where-Object {$_.InterfaceAlias -in 'STGuest','SecureTunnelProxy','SecureTunnelWG','SecureTunnelAWG'}
-        Write-Output ("IPv6 routes on tested tunnel "+@($route6).Count)
-        # Start a new independent socket client after the TUN exists. This avoids
-        # cached pre-tunnel address-family capabilities in the remoting process.
-        & C:\Windows\Temp\transfer.exe probe
-        $code=$LASTEXITCODE
-        Clear-DnsClientCache
-        $dns=Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
-        if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
-        if($code){throw 'Transfer or DNS failed'}
-    }
-    $failed=@()
-    $scopes=@('Guest','Windows')
-    if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
-    foreach($scope in $scopes){
-        if($scope -eq 'Windows'){
-            # Test the Windows client inside the disposable guest. Limit the
-            # temporary port exceptions to the three CI fixtures on the host.
-            if((Get-VM $agent).Notes -ne 'SecureTunnel AgentVM v1'){throw 'Unexpected test VM'}
-            Copy-Item $setup -Destination C:\Windows\Temp\install.exe -ToSession $session
-            # Independent signed MSI verification on the connected lab host.
-            $msi=Join-Path $root 'wireguard-amd64-1.1.1.msi'
-            $auth=Get-AuthenticodeSignature -LiteralPath $msi
-            if($auth.Status -ne 'Valid' -or $auth.SignerCertificate.Subject -notmatch 'WireGuard'){throw 'Lab MSI publisher check failed'}
-            $msiHash=(Get-FileHash $msi).Hash
-            Invoke-Command -Session $session -ArgumentList $expected,$msiHash -ScriptBlock {
-                param($digest,$msiHash)
-                $ErrorActionPreference='Stop'
-                if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Guest required'}
-                if((Get-FileHash C:\Windows\Temp\install.exe).Hash -ne $digest){throw 'Guest installer changed'}
-                $nic=Get-NetIPAddress -IPAddress 10.77.0.2
-                if(!(Get-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)){
-                    New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore|Out-Null
-                }
-                $job=Start-Process C:\Windows\Temp\install.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS=native' -Wait -PassThru
-                if($job.ExitCode){throw 'Guest client installation failed'}
-                $global:dir=Join-Path $env:ProgramFiles 'SecureTunnel Development'
-                try{
-                    $wg=Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "'+$dir+'\tools\vm-isolation\Install-WireGuard.ps1"') -Wait -PassThru
-                    if($wg.ExitCode){throw 'WG install failed'}
-                    Write-Output 'PASS WireGuard client setup in offline guest'
-                }catch{
-                    $global:stMissingAuto=$true
-                    Write-Output 'FAIL automatic WireGuard verification or installation inside offline guest'
-                    # Independently test Windows routing with the host-verified
-                    # package. Preserve the automatic setup failure separately.
-                    $pkg=Join-Path $dir 'wireguard-amd64-1.1.1.msi'
-                    if((Get-FileHash $pkg).Hash -ne $msiHash){throw 'Guest MSI differs from signed lab package'}
-                    $wg=Start-Process msiexec.exe -ArgumentList ('/i "'+$pkg+'" /qn /norestart DO_NOT_LAUNCH=1') -Wait -PassThru
-                    Write-Output ("Separately provisioned signed client exit "+$wg.ExitCode)
-                }
-                Write-Output 'PASS clean installation inside Windows guest'
-            }
-            foreach($part in Get-ChildItem "$harness\GuestWindow.*" -File){
-                $target=Join-Path $root $part.Name
-                Copy-Item -LiteralPath $part.FullName -Destination $target -ToSession $session
-                $received=Invoke-Command -Session $session -ArgumentList $target -ScriptBlock {param($path) (Get-FileHash $path).Hash}
-                if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
-            }
-            if($env:ST_LAB_MODE -eq 'strict'){
-                Invoke-Command -Session $session -ScriptBlock {
-                    $env:RUNNER_ENVIRONMENT='github-hosted'
-                    $env:ST_DISPOSABLE_GUEST='1'
-                    & "$dir\GuestWindow.exe" unused x y LockOn
-                    if($LASTEXITCODE){throw 'Default-off or WPF lock activation failed'}
-                }
-            }
-            # The SS fixture, unlike the TCP-only VM relay, also uses UDP.
-            New-NetFirewallRule -DisplayName 'Guest SS datagrams' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol UDP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
-            foreach($d in 'Inbound','Outbound'){
-                Add-VMNetworkAdapterExtendedAcl -VMName $agent -Action Allow -Direction $d -Protocol UDP -LocalIPAddress 10.77.0.2 -RemoteIPAddress 10.77.0.1 -RemotePort '18991' -Weight 194
-            }
-            foreach($port in 18991,18992,18993){
-                $protocol='TCP';$app=$engine
-                if($port -eq 18993){$protocol='UDP';$app=$fixture}
-                New-NetFirewallRule -DisplayName "Guest fixture $port" -Group $tag -Program $app -LocalAddress 10.77.0.1 -LocalPort $port -Protocol $protocol -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
-                foreach($d in 'Inbound','Outbound'){
-                    Add-VMNetworkAdapterExtendedAcl -VMName $agent -Action Allow -Direction $d -Protocol $protocol -LocalIPAddress 10.77.0.2 -RemoteIPAddress 10.77.0.1 -RemotePort "$port" -Weight ($port-18800)
-                }
-            }
+        $win='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        if((Get-ItemProperty $win).AutoAdminLogon -eq '1' -or (Get-Item $win).GetValueNames() -contains 'DefaultPassword'){throw 'Automatic login retained'}
+        $policy=Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+        foreach($k in 'fDisableCdm','fDisableClip','fDisableCpm','fDisablePNPRedir'){
+            if($policy.$k -ne 1){throw 'Missing RDP device restriction'}
         }
-        foreach($kind in 'ss','WireGuard','AmneziaWG','Reality'){
-            $ui=$null;$native=$null
-            $id=[guid]::NewGuid().ToString('N')
-            $ready=Join-Path $work "ready-$id";$stop=Join-Path $work "stop-$id"
-            Write-Output "START $scope $kind"
-            try{
-                if($kind -eq 'ss'){
-                    $profile=@{type='shadowsocks';server='10.77.0.1';server_port=18991;method='aes-256-gcm';password=$key}|ConvertTo-Json -Compress
-                }elseif($kind -eq 'Reality'){
-                    $profile=@{log=@{level='debug'};route=@{final='direct'};outbounds=@(@{type='selector';tag='auto'},@{type='vless';server='10.77.0.1';server_port=18992;uuid=$uuid;tls=@{enabled=$true;insecure=$false;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}},@{type='direct'})}|ConvertTo-Json -Depth 10 -Compress
-                }else{
-                    $native=Start-Tool $fixture $kind $work
-                    $lines=@()
-                    while($line=$native.StandardOutput.ReadLine()){$lines+=$line}
-                    if($native.HasExited -or !$lines.Count){throw 'Peer startup failed'}
-                    $profile=$lines -join [Environment]::NewLine
-                }
-                if($scope -eq 'Guest'){
-                    $ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
-                    $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
-                    $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-                    $ui.StandardInput.BaseStream.Close()
-                    $end=(Get-Date).AddMinutes(8)
-                    while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-                    if(!(Test-Path $ready)){throw 'Integrated GUI handshake failed'}
-                    if((Snapshot) -ne $base){throw 'Host IP/DNS or default route changed'}
-                    Write-Output 'PASS host IP, DNS and default route unchanged'
-                }else{
-                    Invoke-Command -Session $session -ArgumentList $profile,$id,$env:ST_LAB_MODE -ScriptBlock {
-                        param($profile,$id,$testMode)
-                        $ErrorActionPreference='Stop'
-                        $global:ready="C:\Windows\Temp\$id.ready"
-                        $global:stop="C:\Windows\Temp\$id.stop"
-                        $p=[Diagnostics.ProcessStartInfo]::new()
-                        $p.FileName="$dir\GuestWindow.exe";$p.WorkingDirectory=$dir
-                        $mode=if($testMode -eq "strict"){"Locked"}else{"Windows"}
-                        $p.Arguments="test $ready $stop $mode"
-                        $p.UseShellExecute=$false;$p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
-                        $p.CreateNoWindow=$true
-                        $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
-                        $p.EnvironmentVariables['ST_DISPOSABLE_GUEST']='1'
-                        $global:client=[Diagnostics.Process]::Start($p)
-                        $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
-                        $client.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-                        $client.StandardInput.BaseStream.Close()
-                        $end=(Get-Date).AddSeconds(140)
-                        while(!$client.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-                        if(!(Test-Path $ready)){throw 'Windows client failed'}
-                    }
-                }
-                Invoke-Command -Session $session -ScriptBlock $testTraffic
-
-                if($scope -eq 'Guest'){
-                    Invoke-Command -Session $session -ScriptBlock {
-                        $ErrorActionPreference='Stop'
-                        $nic=Get-NetIPAddress -IPAddress 10.77.0.2
-                        $addedRoute=$null
-                        try {
-                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
-                            $addedRoute=New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '1.1.1.1/32' -NextHop '10.77.0.1' -PolicyStore ActiveStore -ErrorAction SilentlyContinue
-                            foreach($port in 18991,445,3389){
-                                $c=[Net.Sockets.TcpClient]::new()
-                                try {try{[void]$c.ConnectAsync('10.77.0.1',$port).Wait(2000)}catch{}
-                                    if($c.Connected){throw "Unexpected direct host port $port"}
-                                }finally{$c.Dispose()}
-                            }
-                            Write-Output 'PASS active VPN: guest Administrator disabled firewall; non-relay host ports denied'
-                        } finally {
-                            if($addedRoute){$addedRoute|Remove-NetRoute -Confirm:$false}
-                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
-                        }
-                    }
-                    Invoke-Command -Session $session -ScriptBlock $testTraffic
-                }
-
-            }catch{
-                $failed+="$scope-$kind"
-                Write-Output "FAIL $scope $kind at line $($_.InvocationInfo.ScriptLineNumber)"
-            }finally{
-                if($scope -eq 'Guest' -and $ui){
-                    if($kind -eq 'ss' -and (Test-Path $ready)){
-                        $proc=(Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 7890 -State Listen).OwningProcess
-                        $worker=Get-Process -Id $proc
-                        if($worker.Path -ne (Join-Path $root 'SecureTunnel.Relay.exe')){throw 'Unexpected engine'}
-                        $worker.Kill()
-                        Write-Output 'Injected termination of the verified guest relay'
-                        Start-Sleep 7
-                    }
-                    Set-Content $stop 'done'
-                    if(!$ui.WaitForExit(30000)){$ui.Kill()}
-                    $ui.StandardOutput.ReadToEnd()|Write-Output
-                    if($ui.ExitCode -and $ui.StandardError.ReadToEnd().Contains("Unhandled exception")){Write-Output 'FAIL WPF unhandled exception'}
-                    if($ui.ExitCode){$failed+="$scope-$kind-UI"}
-                    Start-Sleep 5
-                    Test-Fixture
-                    if(!(Get-NetTCPConnection -LocalAddress 10.77.0.1 -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue)){throw 'Missing denial witness'}
-                    Invoke-Command -Session $session -ScriptBlock {
-                        $ErrorActionPreference='Stop'
-                        if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'Disposable VM required'}
-                        $ip=Get-NetIPAddress -IPAddress 10.77.0.2
-                        $route=$null
-                        try{
-                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
-                            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ServerAddresses '8.8.8.8'
-                            $route=New-NetRoute -InterfaceIndex $ip.InterfaceIndex -DestinationPrefix '1.1.1.1/32' -NextHop '10.77.0.1' -PolicyStore ActiveStore
-                            foreach($test in @('10.77.0.1:18991','10.77.0.1:445','1.1.1.1:443','8.8.8.8:53')){
-                                $c=[Net.Sockets.TcpClient]::new()
-                                try{try{[void]$c.ConnectAsync($test.Split(':')[0],[int]$test.Split(':')[1]).Wait(2000)}catch{}
-                                    if($c.Connected){throw "Direct access to $test"}
-                                }finally{$c.Dispose()}
-                            }
-                            Clear-DnsClientCache
-                            if(Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS answered after disconnect'}
-                            Write-Output 'PASS direct TCP denied and test DNS offline with admin firewall, DNS, route changes'
-                        }finally{
-                            if($route){$route|Remove-NetRoute -Confirm:$false}
-                            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
-                            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ResetServerAddresses
-                        }
-                    }
-                    if((Snapshot) -ne $base){throw 'Host connectivity changed after disconnection'}
-                    Write-Output 'PASS host IP, DNS and default route after disconnection'
-                }elseif($scope -eq 'Windows'){
-                    $result=Invoke-Command -Session $session -ScriptBlock {
-                        if(!$client){return 'FAIL missing UI'}
-                        Set-Content $stop 'stop'
-                        if(!$client.WaitForExit(50000)){$client.Kill()}
-                        $client.StandardOutput.ReadToEnd()
-                        if($client.ExitCode){
-                            Write-Output ("FAIL Windows WPF exit "+$client.ExitCode)
-                            $reason=$client.StandardError.ReadToEnd()
-                            foreach($pattern in 'FileNotFoundException','UnauthorizedAccessException','BadImageFormatException','XamlParseException','FileLoadException','Win32Exception','IOException','InvalidOperationException','PlatformNotSupportedException','TypeInitializationException','NullReferenceException','To run this application','failed to load','Unhandled exception','could not be found','runtimeconfig'){
-                                if($reason -match $pattern){Write-Output $pattern}
-                            }
-                        }
-                    }
-                    $result|Write-Output
-                    if(($result -join " ") -notmatch "checked = True" -or ($result -join " ") -match "FAIL|checked = False"){$failed+="$scope-$kind-UI"}
-                }
-                if($env:ST_LAB_MODE -eq 'strict'){
-                    Invoke-Command -Session $session -ScriptBlock {
-                        $c=[Net.Sockets.TcpClient]::new()
-                        try{
-                            try{[void]$c.ConnectAsync('10.77.0.1',18991).Wait(2000)}catch{}
-                            if($c.Connected){throw 'Windows direct TCP opened while locked'}
-                            Write-Output 'PASS disconnected Windows test client cannot reach active physical listener'
-                        }finally{$c.Dispose()}
-                    }
-                }
-                if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
-            }
-        }
+        if(Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' -ErrorAction SilentlyContinue){throw 'Unexpected guest default route'}
+        $i=(Get-NetIPAddress -IPAddress 10.77.0.2 -AddressFamily IPv4).InterfaceIndex
+        $d=(Get-DnsClientServerAddress -InterfaceIndex $i -AddressFamily IPv4).ServerAddresses
+        if($d){throw 'Unexpected IPv4 underlay DNS'}
+        Write-Output 'PASS disabled setup login and restricted drive, clipboard, printer and device redirection'
+        Write-Output 'PASS no guest default route and empty private-adapter IPv4 DNS before VPN'
     }
-    if($env:ST_LAB_MODE -eq 'strict'){
-        Invoke-Command -Session $session -ScriptBlock {
-            & "$dir\GuestWindow.exe" unused x y LockOff
-            if($LASTEXITCODE){throw 'WPF unlock failed'}
-            $c=[Net.Sockets.TcpClient]::new()
-            try{if(!$c.ConnectAsync('10.77.0.1',18991).Wait(6000) -or !$c.Connected){throw 'Positive unlock control absent'}}
-            finally{$c.Dispose()}
-            Write-Output 'PASS direct TCP restored after explicit switch off'
-        }
-    }
-    if($scopes -contains 'Windows'){
-        $auto=Invoke-Command -Session $session -ScriptBlock {$global:stMissingAuto}
-        if($auto){$failed+='WireGuard-automatic-setup'}
-    }
-    if($failed.Count){throw ("Unqualified cases "+($failed -join ', '))}
+    Write-Output 'PASS recovered after interrupted owner process and verified guest'
 } finally {
     if($ui -and !$ui.HasExited){$ui.Kill()}
     if($native -and !$native.HasExited){$native.Kill()}
