@@ -237,6 +237,14 @@ try {
                 $received=Invoke-Command -Session $session -ArgumentList $target -ScriptBlock {param($path) (Get-FileHash $path).Hash}
                 if($received -ne (Get-FileHash $part.FullName).Hash){throw 'WPF harness transfer failed'}
             }
+            if($env:ST_LAB_MODE -eq 'strict'){
+                Invoke-Command -Session $session -ScriptBlock {
+                    $env:RUNNER_ENVIRONMENT='github-hosted'
+                    $env:ST_DISPOSABLE_GUEST='1'
+                    & "$dir\GuestWindow.exe" unused x y LockOn
+                    if($LASTEXITCODE){throw 'Default-off or WPF lock activation failed'}
+                }
+            }
             # The SS fixture, unlike the TCP-only VM relay, also uses UDP.
             New-NetFirewallRule -DisplayName 'Guest SS datagrams' -Group $tag -Program $engine -LocalAddress 10.77.0.1 -LocalPort 18991 -Protocol UDP -RemoteAddress 10.77.0.2 -Direction Inbound -Action Allow|Out-Null
             foreach($d in 'Inbound','Outbound'){
@@ -279,14 +287,15 @@ try {
                     if((Snapshot) -ne $base){throw 'Host IP/DNS or default route changed'}
                     Write-Output 'PASS host IP, DNS and default route unchanged'
                 }else{
-                    Invoke-Command -Session $session -ArgumentList $profile,$id -ScriptBlock {
-                        param($profile,$id)
+                    Invoke-Command -Session $session -ArgumentList $profile,$id,$env:ST_LAB_MODE -ScriptBlock {
+                        param($profile,$id,$testMode)
                         $ErrorActionPreference='Stop'
                         $global:ready="C:\Windows\Temp\$id.ready"
                         $global:stop="C:\Windows\Temp\$id.stop"
                         $p=[Diagnostics.ProcessStartInfo]::new()
                         $p.FileName="$dir\GuestWindow.exe";$p.WorkingDirectory=$dir
-                        $p.Arguments="test $ready $stop Windows"
+                        $mode=if($testMode -eq "strict"){"Locked"}else{"Windows"}
+                        $p.Arguments="test $ready $stop $mode"
                         $p.UseShellExecute=$false;$p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true;$p.RedirectStandardError=$true
                         $p.CreateNoWindow=$true
                         $p.EnvironmentVariables['RUNNER_ENVIRONMENT']='github-hosted'
@@ -389,8 +398,28 @@ try {
                     $result|Write-Output
                     if(($result -join " ") -notmatch "checked = True" -or ($result -join " ") -match "FAIL|checked = False"){$failed+="$scope-$kind-UI"}
                 }
+                if($env:ST_LAB_MODE -eq 'strict'){
+                    Invoke-Command -Session $session -ScriptBlock {
+                        $c=[Net.Sockets.TcpClient]::new()
+                        try{
+                            try{[void]$c.ConnectAsync('10.77.0.1',18991).Wait(2000)}catch{}
+                            if($c.Connected){throw 'Windows direct TCP opened while locked'}
+                            Write-Output 'PASS disconnected Windows test client cannot reach active physical listener'
+                        }finally{$c.Dispose()}
+                    }
+                }
                 if($native -and !$native.HasExited){$native.Kill();$native.WaitForExit()}
             }
+        }
+    }
+    if($env:ST_LAB_MODE -eq 'strict'){
+        Invoke-Command -Session $session -ScriptBlock {
+            & "$dir\GuestWindow.exe" unused x y LockOff
+            if($LASTEXITCODE){throw 'WPF unlock failed'}
+            $c=[Net.Sockets.TcpClient]::new()
+            try{if(!$c.ConnectAsync('10.77.0.1',18991).Wait(6000) -or !$c.Connected){throw 'Positive unlock control absent'}}
+            finally{$c.Dispose()}
+            Write-Output 'PASS direct TCP restored after explicit switch off'
         }
     }
     if($scopes -contains 'Windows'){

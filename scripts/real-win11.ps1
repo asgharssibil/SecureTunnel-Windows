@@ -301,7 +301,65 @@ try {
         else{Write-Output 'PASS host IP/DNS and default routes unchanged in VM-only mode'}
     }
     $failures=0
-    if(!$direct){
+    if($env:ST_LAB_MODE -eq 'browser'){
+    $resolverTest=[scriptblock]::Create((Get-Content (Join-Path $PSScriptRoot 'rc5-resolvers.ps1') -Raw))
+    $server=(Resolve-DnsName 'stun.cloudflare.com.' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
+    $baselineRTC=& $resolverTest $server
+    Write-Output ("CONTROL public DoH="+$baselineRTC.DoH+" DoT="+$baselineRTC.DoT+" Edge="+$baselineRTC.RTC)
+    $observations=@()
+    foreach($phase in 'before','connected','disconnected'){
+        if($phase -eq 'connected'){Connect-Real}
+        if($phase -eq 'disconnected'){Stop-GUI;Start-Sleep 8}
+        $up=$phase -eq 'connected'
+        Observe $phase $up 1
+        $data=Invoke-Command -Session $session -ScriptBlock $resolverTest -ArgumentList $server
+        $observations+=$data
+        Write-Output ("EVIDENCE $phase DoH="+$data.DoH+" DoT="+$data.DoT+" Edge="+$data.RTC)
+        if(!$up -and ($data.Mapped -or $data.DoH -or $data.DoT)){throw 'FAIL public data while offline'}
+        if($up -and $data.Mapped -and ($data.Mapped -in $directIPs -or $data.Mapped -eq $baselineRTC.Mapped)){throw 'FAIL direct webRTC IP'}
+    }
+    foreach($test in 'DoH','DoT','Mapped'){
+        if(!$baselineRTC.$test){Write-Output "BLOCKED $test no host control"}
+        elseif(!$observations[1].$test){Write-Output "BLOCKED $test no positive through tunnel"}
+        elseif($test -eq 'Mapped' -and ($observations[0].RTC -ne 'no mapping' -or $observations[2].RTC -ne 'no mapping')){Write-Output 'BLOCKED WebRTC harness incomplete'}
+        else{Write-Output "PASS $test available only during connected session in samples"}
+    }
+    if($failures){throw 'Independent IP control failed'}
+    # Check administrator manipulation on the offline VM without changing
+    # either the external interface or the host's default network.
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $nic=Get-NetIPAddress -IPAddress 10.77.0.2
+        $index=$nic.InterfaceIndex
+        $alias=$nic.InterfaceAlias
+        Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
+        Enable-NetAdapterBinding -Name $alias -ComponentID ms_tcpip6
+        Start-Sleep 4
+        $null=New-NetIPAddress -InterfaceIndex $index -IPAddress 'fd12:7777::2' -PrefixLength 64 -PolicyStore ActiveStore
+        $null=New-NetRoute -InterfaceIndex $index -DestinationPrefix '::/0' -NextHop 'fd12:7777::1' -PolicyStore ActiveStore
+        if(!(Get-NetRoute -InterfaceIndex $index -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)){
+            $null=New-NetRoute -InterfaceIndex $index -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore
+        }
+        Set-DnsClientServerAddress -InterfaceIndex $index -ServerAddresses '8.8.8.8','2606:4700:4700::1111'
+        $null=New-NetIPAddress -InterfaceIndex $index -IPAddress '10.77.0.9' -PrefixLength 24 -PolicyStore ActiveStore
+        Start-Sleep 3
+        foreach($src in '10.77.0.9','10.77.0.2'){
+            foreach($port in 7890,445,3389,80){
+                $socket=[Net.Sockets.TcpClient]::new([Net.IPEndPoint]::new([ipaddress]$src,0))
+                try{try{[void]$socket.ConnectAsync('10.77.0.1',$port).Wait(2000)}catch{}
+                    if($socket.Connected){throw 'FAIL host service reachable'}
+                }finally{$socket.Dispose()}
+            }
+        }
+        $null=& curl.exe --max-time 8 -fs --proxy http://10.77.0.1:7890 https://1.1.1.1/cdn-cgi/trace
+        if(!$LASTEXITCODE){throw 'FAIL guest used host proxy after disconnect'}
+        Write-Output 'PASS guest proxy and host port samples denied after firewall, address, gateway, IPv6 and DNS tampering'
+    }
+    Observe 'offline after admin tamper' $false 2
+    if($failures){throw 'Offline checks failed'}
+    if((Snapshot) -ne $base){throw 'Host baseline changed'}
+    Write-Output 'PASS host unchanged after administrative tests'
+    }elseif(!$direct){
     Observe 'pre-connect' $false 2
     # The full original Hiddify-shaped config must be accepted without manual rewriting.
     Launch-GUI $profileRawCopy 'Smoke'

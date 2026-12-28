@@ -207,5 +207,35 @@ try {
 
     Start-Connected
     if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'No initial relay'}
+    # The outer runner uses PowerShell Direct and retains an independent
+    # recovery path if the Windows 11 host is disconnected.
+    $env:ST_DISPOSABLE_GUEST='1'
+    $expectedAcl=@(Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress)
+    function Denied-Guest {
+        $current=@(Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress)
+        if(($current -join '') -ne ($expectedAcl -join '')){throw 'VM ACL changed during host toggle'}
+        Invoke-Command -Session $session -ScriptBlock {
+            $ErrorActionPreference='Continue'
+            Clear-DnsClientCache
+            if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS while off'}
+            $null=& curl.exe --noproxy '*' -fs --max-time 7 https://1.1.1.1/cdn-cgi/trace
+            if(!$LASTEXITCODE){throw 'Internet without VPN'}
+        }
+        Write-Output 'PASS inner Windows guest offline, original Hyper-V ACL unchanged'
+    }
+    & "$root\GuestWindow.exe" unused x y LockOn
+    if($LASTEXITCODE){throw 'Nested host could not arm'}
+    Start-Sleep 30
+    $null=& curl.exe --noproxy '*' -4 -fs --max-time 8 https://1.1.1.1/cdn-cgi/trace
+    if(!$LASTEXITCODE){throw 'Host internet remained available'}
+    Denied-Guest
+    if(!$ui.HasExited){Set-Content $stop 'stop';if(!$ui.WaitForExit(35000)){throw 'Stopped relay not confirmed'}}
+    & "$root\GuestWindow.exe" unused x y LockOff
+    if($LASTEXITCODE){throw 'Nested host could not disarm'}
+    if((Snapshot) -ne $base){throw 'Host baseline not restored'}
+    Denied-Guest
+    Write-Output 'PASS Windows 11 host lock on/off with isolated VM, host recovered'
+    Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force
+    Start-Connected
     Write-Output 'PASS Windows host active VPN before reboot'
 } catch {throw}
