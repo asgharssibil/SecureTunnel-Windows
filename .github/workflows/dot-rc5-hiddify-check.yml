@@ -1,0 +1,51 @@
+name: RC5 Hiddify subscription preflight
+on:
+  push:
+    branches: [dot/rc5-hiddify-check-1230]
+    paths: [.github/workflows/dot-rc5-hiddify-check.yml]
+permissions: {}
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - name: Check private subscription response without revealing data
+        shell: pwsh
+        env:
+          ST_HIDDIFY_SUB: ${{ secrets.DOT_RC5_HIDDIFY_SUB_1229 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $u = $env:ST_HIDDIFY_SUB
+          Remove-Item Env:ST_HIDDIFY_SUB -ErrorAction SilentlyContinue
+          if ([string]::IsNullOrWhiteSpace($u)) { Write-Output 'BLOCKED: temporary secret missing'; exit 2 }
+          try {
+            $uri = [Uri]$u
+            if ($uri.Scheme -ne 'https') { Write-Output 'BLOCKED: expected HTTPS'; exit 2 }
+            $r = Invoke-WebRequest -Uri $uri -UserAgent 'HiddifyNext' -TimeoutSec 20 -MaximumRedirection 3 -SkipHttpErrorCheck
+            $status = [int]$r.StatusCode
+            Write-Output ("Subscription HTTP status: " + $status)
+            if ($status -ne 200) { exit 2 }
+            $raw = [string]$r.Content
+            $vless = 0
+            $kind = 'unrecognized'
+            try {
+              $json = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+              if ($json.outbounds) { $kind = 'JSON outbounds'; $vless = @($json.outbounds | Where-Object type -eq 'vless').Count }
+            } catch {}
+            if ($kind -eq 'unrecognized') {
+              if ($raw -match '(?m)^vless://') { $kind = 'URI list'; $vless = [regex]::Matches($raw, '(?m)^vless://').Count }
+              else {
+                try {
+                  $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($raw.Trim()))
+                  if ($decoded -match '(?m)^vless://') { $kind = 'base64 URI list'; $vless = [regex]::Matches($decoded, '(?m)^vless://').Count }
+                } catch {}
+              }
+            }
+            Write-Output ("Recognized format: " + $kind + "; VLESS entries: " + $vless)
+            if ($vless -lt 1) { exit 3 }
+            Write-Output 'PASS subscription retrieval only; VPN tunnel not tested'
+          } catch {
+            Write-Output 'BLOCKED: request or parsing failed; sensitive details suppressed'
+            exit 2
+          } finally { $u = $null; $uri = $null; $r = $null; $raw = $null; $json = $null; $decoded = $null }
