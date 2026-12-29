@@ -1,0 +1,62 @@
+name: Dot RC5 Windows 11 nested qualification
+on:
+  push:
+    branches: ['dot/rc5-win11-audit-1229']
+    paths: ['.github/workflows/dot-rc5-win11-audit.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [interactive, nested]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      GUEST_RELEASE: '11'
+      WINDOWS_ONLY: '0'
+      ST_LAB_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52281900014
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.mode == 'nested'
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52281900014
+      - name: Validate immutable installer and verify Windows 11
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'BLOCKED unexpected original installer'}
+          if((Get-Content ($setup.FullName+'.sha256') -Raw).Trim() -ne (Get-FileHash $setup.FullName).Hash){throw 'Artifact checksum disagreement'}
+          Write-Host 'PASS exact RC5 installer hash; no rebuild'
+          if($env:ST_LAB_MODE -eq 'interactive'){
+            Copy-Item ./scripts/dot-rc5-interactive.ps1 ./scripts/rc5-feature.ps1 -Force
+            $env:ST_LAB_MODE='feature'
+          }
+          foreach($name in 'powerlab.ps1','rc5-feature.ps1','inner-reboot.ps1'){
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./scripts/$name").Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw "Test harness parser error in $name"}
+          }
+          & ./scripts/powerlab.ps1
