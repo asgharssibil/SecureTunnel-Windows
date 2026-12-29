@@ -88,6 +88,10 @@ try {
         Set-VMHost -VirtualMachinePath $other
         $changedVmPath=$true
     }
+    if($env:ST_LAB_MODE -in 'manual','resume'){
+        . (Join-Path $PSScriptRoot 'rc5-setup-check.ps1')
+        if($env:ST_LAB_MODE -eq 'manual'){return}
+    }else{
     Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
     $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
     $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
@@ -101,6 +105,7 @@ try {
         Remove-Item -LiteralPath $log,$err -Force -ErrorAction SilentlyContinue
     }
 
+    }
     $id=(Get-VM $agent).Id
     $cred=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content (Join-Path $credRoot "guest-$id.dpapi") -Raw).Trim()))
     Open-Guest
@@ -137,6 +142,26 @@ try {
     Invoke-Command -Session $session -ScriptBlock {
         $devices=@(Get-PSDrive -PSProvider FileSystem|Where-Object {$_.DisplayRoot -and $_.DisplayRoot -match '^\\\\'})
         if($devices.Count){Write-Output 'FAIL network drive mapped by default'}else{Write-Output 'PASS no mapped network drive by default'}
+    }
+    if($env:ST_LAB_MODE -eq 'resume'){
+        if(!$svcShare -or $svcShare.Enabled){throw 'Guest file copy enabled'}
+        Invoke-Command -Session $session -ScriptBlock {
+            $ErrorActionPreference='Stop'
+            $win='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            if((Get-ItemProperty $win).AutoAdminLogon -eq '1' -or (Get-Item $win).GetValueNames() -contains 'DefaultPassword'){throw 'Automatic login retained'}
+            $policy=Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
+            foreach($k in 'fDisableCdm','fDisableClip','fDisableCpm','fDisablePNPRedir'){
+                if($policy.$k -ne 1){throw 'Missing RDP device restriction'}
+            }
+            if(Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' -ErrorAction SilentlyContinue){throw 'Unexpected guest default route'}
+            $i=(Get-NetIPAddress -IPAddress 10.77.0.2 -AddressFamily IPv4).InterfaceIndex
+            $d=(Get-DnsClientServerAddress -InterfaceIndex $i -AddressFamily IPv4).ServerAddresses
+            if($d){throw 'Unexpected IPv4 underlay DNS'}
+            Write-Output 'PASS disabled setup login and restricted drive, clipboard, printer and device redirection'
+            Write-Output 'PASS no guest default route and empty private-adapter IPv4 DNS before VPN'
+        }
+        Write-Output 'PASS recovered after interrupted owner process and verified guest'
+        return
     }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
     $dnsPeer=Start-Tool $fixture 'dns' $work

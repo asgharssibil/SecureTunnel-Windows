@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python -B scripts/rc5-test-pcap.py
       - run: go version
       - run: go vet ./...
       - run: go test -race -v ./...

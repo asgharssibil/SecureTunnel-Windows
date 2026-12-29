@@ -13,11 +13,11 @@ jobs:
       fail-fast: false
       matrix:
         windows: ['11']
-        mode: ['fixture', 'real', 'direct', 'lock', 'strict', 'capture', 'browser', 'power', 'link', 'upgrade']
+        mode: ['fixture', 'real', 'direct', 'lock', 'strict', 'capture', 'browser', 'power', 'link', 'upgrade', 'manual', 'resume', 'boot', 'feature']
     env:
       WINDOWS_ONLY: '0'
       GUEST_RELEASE: ${{ matrix.windows }}
-    runs-on: ${{ matrix.mode == 'power' && 'windows-2025' || 'windows-2022' }}
+    runs-on: ${{ (matrix.mode == 'power' || matrix.mode == 'feature') && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 115
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -62,10 +62,13 @@ jobs:
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
           if ((Get-Content ($setup.FullName+'.sha256') -Raw).Trim() -ne (Get-FileHash $setup.FullName).Hash) {throw 'Installer digest mismatch'}
           switch ($env:ST_LAB_MODE) {
+            'manual' { ./scripts/guest-e2e.ps1 }
+            'resume' { ./scripts/guest-e2e.ps1 }
             'fixture' { ./scripts/guest-e2e.ps1 }
             'strict' { $env:WINDOWS_ONLY='1'; ./scripts/guest-e2e.ps1 }
             'capture' { ./scripts/rc5-capture.ps1 }
             'upgrade' { ./scripts/rc5-capture.ps1 }
             'power' { ./scripts/powerlab.ps1 }
+            'feature' { ./scripts/powerlab.ps1 }
             default { ./scripts/real-win11.ps1 }
           }

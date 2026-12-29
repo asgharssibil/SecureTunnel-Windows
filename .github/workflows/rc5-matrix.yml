@@ -42,9 +42,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for($i=0;$i -lt 50;$i++){
-            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775 | ConvertFrom-Json
-            if($build.head_sha -ne '99996e766d22ce83040715d190dccfdd8a22fee6'){throw 'Build revision changed'}
-            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52235162775/artifacts | ConvertFrom-Json
+            $build=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52281900014 | ConvertFrom-Json
+            if($build.head_sha -ne '5bed8e0f4500fb083655b450679122e5bfce32bd'){throw 'Build revision changed'}
+            $artifacts=gh api repos/asgharssibil/SecureTunnel-Windows/actions/runs/52281900014/artifacts | ConvertFrom-Json
             if($artifacts.artifacts.name -contains 'SecureTunnel-Windows-x64-DEVELOPMENT-Setup'){exit 0}
             if($build.status -eq 'completed'){throw 'BLOCKED installer absent'}
             Start-Sleep 20
@@ -55,16 +55,16 @@ jobs:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52235162775
+          run-id: 52281900014
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: isolated-test-peer
           path: dot-setup
           github-token: ${{ github.token }}
-          run-id: 52235162775
+          run-id: 52281900014
       - name: Test installed x64 binaries on Windows 11
         env:
-          DOT_RC2_REAL_PROFILE: ${{ matrix.mode == 'browser' && secrets.DOT_RC2_REAL_PROFILE || '' }}
+          DOT_RC2_REAL_PROFILE: ${{ matrix.mode != 'strict' && secrets.DOT_RC2_REAL_PROFILE || '' }}
         shell: powershell
         run: |
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
@@ -72,6 +72,7 @@ jobs:
           $ProgressPreference = 'SilentlyContinue'
           $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
           Write-Host ("INSTALLER SHA256 "+(Get-FileHash $setup.FullName).Hash+" signature="+(Get-AuthenticodeSignature $setup.FullName).Status)
+          if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Installer hash mismatch'}
           switch($env:ST_LAB_MODE){
             'browser' { ./scripts/real-win11.ps1 }
             'strict' { $env:WINDOWS_ONLY='1'; ./scripts/guest-e2e.ps1 }

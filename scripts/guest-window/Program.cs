@@ -33,6 +33,15 @@ class Program {
    var stage="startup";
    try{
     await Until(()=>Find<TextBlock>("ProfilesStatus").Text.StartsWith("Saved profiles"));
+    if(args[3]=="Feature"){
+     stage="verify resume";
+     await Until(()=>Find<TabControl>("Sections").SelectedIndex==3
+        && Find<TextBlock>("VmStatus").Text.StartsWith("Hyper-V resumed.")
+        && Find<TextBlock>("VmHyperV").Text=="Hyper-V: ready."
+        && Find<Button>("VmCreate").IsEnabled && Find<CheckBox>("VmAuto").IsChecked==true);
+     Console.WriteLine("PASS WPF resume selects VM, detects Hyper-V and enables automatic installation");
+     app.Shutdown(0);return;
+    }
     if(toggle){
      stage="switch";
      var check=Find<CheckBox>("HostLock");

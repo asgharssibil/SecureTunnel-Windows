@@ -38,7 +38,7 @@ function Check-Blocked([string]$phase) {
 $first=Get-LockStatus
 if($first.globalGuard -or $first.state -ne 'Disconnected'){throw 'Lock not off by default'}
 Write-Output 'PASS Windows Kill Switch off by default with public internet available'
-if($env:ST_LAB_MODE -ne 'link'){
+if($env:ST_LAB_MODE -notin 'link','boot'){
 Set-LockUI LockOn
 Check-Blocked 'before first connect'
 Invoke-Command -Session $session -ScriptBlock {

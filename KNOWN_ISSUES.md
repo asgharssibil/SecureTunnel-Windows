@@ -1,4 +1,12 @@
-# SecureTunnel 0.3.0 RC1 for Windows x64
+# Known issues
+
+## SecureTunnel 0.4.0 RC5 for Windows 11 x64
+
+Read [the qualification record](docs/RC5-VALIDATION.md) for missing coverage and failed runs. Stable release remains blocked. Use a disposable machine with local recovery access. In this build Disconnect retains an armed Windows Kill Switch. Uninstall removes it. To switch it off, disconnect the Windows VPN and use the control in Connection. Changing the setting ends an active VM session in the app. The guest port ACLs remain in place. Use the same host account for elevation, installation and recovery.
+
+The app runs one scope at a time. Selecting Entire Windows does not connect an offline managed guest. The standard Workspace user and the protected VM connection require automatic Agent provisioning. Manual ISO installation leaves Windows setup to the operator.
+
+## Historical notes for SecureTunnel 0.3.0 RC1 for Windows x64
 
 The optional **System-wide kill switch** task installs a Smart WFP policy for numeric sing-box profiles only. Use a disposable VM with a local console and snapshot. Filters can interrupt remote access, DHCP and LAN. This unsigned candidate is not qualified for sensitive traffic. The normal native task still uses a service-only guard. Status-only setup is unchanged.
 

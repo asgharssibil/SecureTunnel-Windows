@@ -2,10 +2,10 @@ $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $profileRaw=$env:DOT_RC2_REAL_PROFILE
 Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
-if([string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
+if($env:ST_LAB_MODE -ne 'boot' -and [string]::IsNullOrWhiteSpace($profileRaw)){throw 'Protected test profile unavailable; no external test performed'}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted runner required' }
 # Start with the actual installer and shipped unattended VM creation script.
-$locked=$env:ST_LAB_MODE -in 'lock','link'
+$locked=$env:ST_LAB_MODE -in 'lock','link','boot'
 $direct=$locked -or $env:ST_LAB_MODE -eq 'direct'
 $role=if($direct){'Lab'}else{'Agent'}
 $tag=[guid]::NewGuid().ToString('N').Substring(0,8)
@@ -133,6 +133,7 @@ try {
     }
 
     }
+    if($env:ST_LAB_MODE -ne 'boot'){
     # Actual imported profile over external VPN peer. Never print profile or IP addresses.
     try{$actual=$profileRaw | ConvertFrom-Json -ErrorAction Stop}catch{throw "Invalid protected input"}
     $chosen=@($actual.outbounds|Where-Object {$_.type -eq 'vless'})[0]
@@ -143,6 +144,7 @@ try {
     $ips=@(Resolve-DnsName $endpointName -Type A -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
     $ips+=@(Resolve-DnsName $endpointName -Type AAAA -ErrorAction SilentlyContinue|Where-Object IPAddress|Select-Object -ExpandProperty IPAddress)
     if(!$ips.Count){throw 'VPN endpoint resolution unavailable'}
+    }
     $hostTrace=@(& curl.exe --noproxy '*' -4 -fs --max-time 10 https://1.1.1.1/cdn-cgi/trace)
     $hostExit=($hostTrace|Where-Object {$_ -match '^ip='}) -replace '^ip=',''
     if(!$hostExit){throw 'Positive host internet control unavailable'}
@@ -580,7 +582,9 @@ try {
 
     }
         if($locked){. (Join-Path $PSScriptRoot 'rc5-lock.ps1')}
-        if($env:ST_LAB_MODE -eq 'link'){
+        if($env:ST_LAB_MODE -eq 'boot'){
+            . (Join-Path $PSScriptRoot 'rc5-boot.ps1')
+        }elseif($env:ST_LAB_MODE -eq 'link'){
             . (Join-Path $PSScriptRoot 'rc5-link.ps1')
         }else{
         Start-WindowsTunnel

@@ -2,6 +2,8 @@
 
 Unsigned release candidate for disposable testing. Keep your previous installer and a recovery snapshot. The installer refuses to overwrite an existing preview. To preserve your current setup, evaluate this build on a separate Hyper-V capable machine. Do not rely on this build for sensitive traffic.
 
+[گزارش فارسی آزمون‌های RC5](docs/SecureTunnel-0.4.0-RC5-Report-FA.md) · [Validation scope and reproduction](docs/RC5-VALIDATION.md)
+
 ## Setup
 
 1. Compare the installer SHA-256 with the build checksum. Install using the Windows account that will manage the service. Interactive setup includes the service. Choose the signed WireGuard client for Windows WireGuard profiles. Hyper-V activation may require a reboot. The optional Windows Kill Switch defaults to off and can interrupt LAN, DHCP and remote access. Leave it off unless testing at a local console.
