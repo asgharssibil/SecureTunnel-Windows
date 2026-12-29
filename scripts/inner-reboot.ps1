@@ -194,6 +194,10 @@ try {
         $script:ready=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.ready')
         $script:stop=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.stop')
         $script:ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
+        $script:uiOut=$ui.StandardOutput.ReadToEndAsync()
+        $script:uiErr=$ui.StandardError.ReadToEndAsync()
+        Write-Output ("OBSERVED WPF session="+$ui.SessionId+"; interactive harness session="+([Diagnostics.Process]::GetCurrentProcess().SessionId))
+
         $profile=@{type='shadowsocks';server='10.77.0.1';server_port=18991;method='aes-256-gcm';password=$key}|ConvertTo-Json -Compress
         if($hostLocked){$profile=$remoteProfile}
         $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
@@ -202,11 +206,18 @@ try {
         $end=(Get-Date).AddSeconds(240)
         while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
         if(!(Test-Path $ready)){
-            if($ui.HasExited){
-                $ui.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(FAIL VM offline . check [a-zA-Z0-9-]+$|FAIL WPF|Service diagnostic)'}|Write-Host
+            Write-Output ("OBSERVED ready marker missing; UI exited="+$ui.HasExited+"; relay listeners="+@(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue).Count+"; test peer listeners="+@(Get-NetTCPConnection -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue).Count)
+            if(!$ui.HasExited){$ui.Kill();$null=$ui.WaitForExit(10000)}
+            if($uiOut.Wait(10000)){
+                $uiOut.Result -split "\r?\n"|Where-Object {$_ -match '^(WPF startup Guest|PASS WPF imported [a-z]+ and enabled Guest|FAIL VM (offline|unavailable).{0,80}|FAIL WPF [a-z]+ [A-Za-z0-9]+|Service diagnostic: [A-Z_0-9]+)$'}|ForEach-Object{Write-Output $_}
+            }
+            if($uiErr.Wait(10000)){Write-Output ("OBSERVED WPF stderr present="+[bool]$uiErr.Result)}
+            Invoke-Command -Session $session -ScriptBlock {
+                Write-Output ("OBSERVED guest NIC up="+@(Get-NetAdapter|Where-Object Status -eq Up).Count+"; IPv4 routes="+@(Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue).Count)
             }
             throw 'No fresh verified UI connection'
         }
+        Write-Output 'PASS actual WPF connection ready marker'
         if($hostLocked){
             $exit=Invoke-Command -Session $session -ScriptBlock {
                 $ip=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 --ssl-no-revoke https://1.1.1.1/cdn-cgi/trace) -match '^ip='
