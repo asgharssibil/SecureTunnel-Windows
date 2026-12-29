@@ -1,0 +1,83 @@
+name: RC5 isolated setup diagnostic without private credentials
+on:
+  push:
+    branches: [dot/rc5-hiddify-check-1230]
+    paths: [.github/workflows/dot-rc5-setup-diagnostic.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      GUEST_RELEASE: '11'
+      ST_LAB_MODE: agent
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52281900014
+      - name: Identify exact failed setup stage before connecting to any VPN
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $env:PSModulePath="${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing']=$true
+          $s=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $s.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Unexpected installer'}
+          Write-Host 'PASS exact RC5 installer hash'
+          $src=Get-Content ./scripts/dot-rc5-hiddify-real.ps1 -Raw
+          $stages=[ordered]@{
+            '$originalVmPath=(Get-VMHost).VirtualMachinePath'='HyperV host discovery'
+            'if ((Get-Service vmms'='HyperV and resource check'
+            '$p=Start-Process $setup'='Exact installer execution'
+            '$harness=Join-Path $work'='Build test harness only'
+            '$base=Snapshot'='Host internet baseline'
+            '$pi=[Diagnostics.ProcessStartInfo]::new()'='Installed WPF synthetic import'
+            'Write-Output "Downloading official Windows'='Official evaluation ISO download'
+            '$mounted=$false'='Verify Windows ISO'
+            '$vmDrive=(Get-Item'='VM disk capacity'
+            'Write-Output ''Starting ORIGINAL'='Shipped VM creation'
+            '$id=(Get-VM $agent).Id'='Guest boot and PowerShell Direct'
+            'if(!$direct){'='Network isolation and guest account'
+          }
+          foreach($key in $stages.Keys){
+            $i=$src.IndexOf($key)
+            if($i -lt 0){throw 'Diagnostic instrumentation marker was missing'}
+            $src=$src.Insert($i,("Write-Host 'STAGE: "+$stages[$key]+"'" + [Environment]::NewLine))
+          }
+          $stop=$src.IndexOf('    # Actual imported profile over external VPN peer.')
+          if($stop -lt 0){throw 'Missing diagnostic stop marker'}
+          $src=$src.Insert($stop,"    Write-Host 'PASS preconnection setup and VM offline'; return"+[Environment]::NewLine)
+          $test=Join-Path $PWD 'scripts/dot-setup-diagnostic-temporary.ps1'
+          Set-Content -LiteralPath $test -Value $src -Encoding UTF8
+          $tokens=$null; $errors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile($test,[ref]$tokens,[ref]$errors)
+          if($errors.Count){$errors|ForEach-Object{Write-Host ("Parse error line "+$_.Extent.StartLineNumber+" "+$_.Message)};throw 'Diagnostic script invalid'}
+          $env:DOT_RC2_REAL_PROFILE='vless://11111111-1111-4111-8111-111111111111@192.0.2.9:443?security=tls&type=tcp#synthetic-only'
+          try {
+            & $test
+            if($LASTEXITCODE -ne 0){Write-Host ("Native result code "+$LASTEXITCODE)}
+          } catch {
+            $id=[string]$_.FullyQualifiedErrorId
+            $msg=[string]$_.Exception.Message
+            $classes=@('Hyper-V unavailable','PowerShell Direct unavailable','Existing installation','Hosted runner cannot meet Windows 11 guest resource requirements','Original preview installer failed','Harness build error','No host baseline','WPF startup timeout','WPF profile test failed','Windows 11 ISO failed verification','Windows installer signature unverified','No appropriate evaluation edition found','Not enough host disk capacity for original 64GB guest creation check','PowerShell Direct guest session unavailable','Original guest automatic setup marker missing','Unexpected guest version','Host isolation preflight failed','Default account unexpectedly privileged','Guest online before Connect','Cleanup incomplete','Uninstaller failed')
+            $safe=$classes|Where-Object {$msg -eq $_}|Select-Object -First 1
+            if(!$safe -and $msg -match '^Shipped unattended install failed, exit=\d+$'){$safe=$msg}
+            if(!$safe){$safe='Unclassified failure'}
+            Write-Host ('FAIL identified: '+$safe+'; line='+$_.InvocationInfo.ScriptLineNumber+'; type='+$_.Exception.GetType().Name)
+            exit 1
+          } finally {
+            Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $test -Force -ErrorAction SilentlyContinue
+          }
