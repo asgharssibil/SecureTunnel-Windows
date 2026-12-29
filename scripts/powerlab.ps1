@@ -160,7 +160,38 @@ try {
         $null=Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All -NoRestart
         Write-Output 'PASS Windows 11 host feature enabled'
     }
+    # Retry uses a real interactive desktop rather than the PowerShell Direct
+    # noninteractive session for the WPF network controls. Lab remains disconnected.
+    if($role -ne 'Lab' -or (Get-VMNetworkAdapter -VMName $agent).SwitchName){throw 'Expected isolated disposable lab before sign-in'}
+    Invoke-Command -Session $session -ArgumentList $cred -ScriptBlock {
+        param([pscredential]$account)
+        $ErrorActionPreference='Stop'
+        $w='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        Set-ItemProperty $w -Name DefaultUserName -Value 'agent'
+        Set-ItemProperty $w -Name DefaultDomainName -Value $env:COMPUTERNAME
+        Set-ItemProperty $w -Name DefaultPassword -Value ($account.GetNetworkCredential().Password)
+        Set-ItemProperty $w -Name AutoAdminLogon -Value '1'
+        New-ItemProperty $w -Name AutoLogonCount -PropertyType DWord -Value 1 -Force|Out-Null
+    }
     Reboot-HostLab
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $logged=$false
+        $until=(Get-Date).AddMinutes(3)
+        try{
+            do{
+                $logged=@(Get-Process explorer -ErrorAction SilentlyContinue|Where-Object SessionId -gt 0).Count -gt 0
+                if(!$logged){Start-Sleep 3}
+            }until($logged -or (Get-Date) -gt $until)
+        }finally{
+            $w='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            Set-ItemProperty $w -Name AutoAdminLogon -Value '0'
+            Remove-ItemProperty $w -Name DefaultPassword -ErrorAction SilentlyContinue
+            Remove-ItemProperty $w -Name AutoLogonCount -ErrorAction SilentlyContinue
+        }
+        if(!$logged){throw 'BLOCKED no interactive Windows 11 session after sign-in'}
+        Write-Output 'PASS Windows 11 interactive desktop established; temporary sign-in password removed before networking'
+    }
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
         $v=Get-Volume -FileSystemLabel STLabData
@@ -205,18 +236,70 @@ try {
     Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
     Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
     Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
-    $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT,$external -ScriptBlock {
-        param($digest,$ci,$runner,$remoteProfile)
-        $env:GITHUB_ACTIONS=$ci
-        $env:RUNNER_ENVIRONMENT=$runner
+    # Launch the test harness in the actual interactive user session, not
+    # a PowerShell Direct process. Service control and recovery stay out-of-band.
+    $taskBody=@'
+$ErrorActionPreference='Stop'
+$env:GITHUB_ACTIONS='true'
+$env:RUNNER_ENVIRONMENT='github-hosted'
+$env:RUNNER_TEMP='C:\STPower'
+$env:GUEST_RELEASE='11'
+$env:PSModulePath="$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+$ProgressPreference='SilentlyContinue'
+Set-Location C:\STPower
+$log='C:\STPower\interactive-safe.log'
+$code=1
+try{
+    if([Diagnostics.Process]::GetCurrentProcess().SessionId -le 0){throw 'BLOCKED task started in noninteractive session'}
+    Write-Output 'OBSERVED network harness executing in interactive Windows 11 session'
+    & .\inner-reboot.ps1 *>&1|ForEach-Object {
+        $line="$_"
+        if($line -match '^(PASS|FAIL|BLOCKED|OBSERVED|WPF startup|Service diagnostic:|Windows guest build)'){
+            Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+        }
+    }
+    $code=0
+}catch{
+    Add-Content -LiteralPath $log -Value ("OBSERVED nested harness stopped: "+$_.Exception.GetType().Name) -Encoding UTF8
+    $message=$_.Exception.Message
+    if($message -in 'No fresh verified UI connection','No connected guest positive control','Host baseline not restored','Guest online before Connect','No initial relay','Transfer or DNS failed','Nested host could not arm','Nested host could not disarm','Host internet remained available','DNS while off','Internet without VPN','Host changed'){
+        Add-Content -LiteralPath $log -Value ("FAIL "+$message) -Encoding UTF8
+    }
+}finally{
+    Set-Content -LiteralPath 'C:\STPower\interactive-result.tmp' -Value $code -Encoding ASCII
+    Move-Item 'C:\STPower\interactive-result.tmp' 'C:\STPower\interactive-result.txt' -Force
+}
+'@
+    Invoke-Command -Session $session -ArgumentList $expected,$taskBody -ScriptBlock {
+        param($digest,$body)
         $ErrorActionPreference='Stop'
         if((Get-FileHash C:\STPower\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash -ne $digest){throw 'Installer hash mismatch'}
-        Set-Location C:\STPower
-        Set-ExecutionPolicy Bypass -Scope Process -Force
-        . .\inner-reboot.ps1
+        $user="$env:COMPUTERNAME\agent"
+        Set-Content -LiteralPath C:\STPower\run-interactive.ps1 -Value $body -Encoding UTF8
+        $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+        $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\STPower\run-interactive.ps1'
+        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 75)
+        Register-ScheduledTask -TaskName 'STDotNestedNetwork' -Action $action -Principal $principal -Settings $settings|Out-Null
+        Start-ScheduledTask -TaskName 'STDotNestedNetwork'
     }
-    $ready|Where-Object {"$_" -match '^(PASS|FAIL|BLOCKED|Windows guest build|OBSERVED)'}|Write-Host
-    if($ready -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
+    $limit=(Get-Date).AddMinutes(75)
+    $reported=0
+    $result=$null
+    while((Get-Date) -lt $limit){
+        $packet=Invoke-Command -Session $session -ScriptBlock {
+            $lines=@(Get-Content 'C:\STPower\interactive-safe.log' -ErrorAction SilentlyContinue)
+            $code=Get-Content 'C:\STPower\interactive-result.txt' -ErrorAction SilentlyContinue
+            [pscustomobject]@{lines=$lines;code=$code}
+        }
+        if($packet.lines.Count -gt $reported){
+            $packet.lines|Select-Object -Skip $reported|Write-Host
+            $reported=$packet.lines.Count
+        }
+        if($null -ne $packet.code){$result=$packet.code;break}
+        Start-Sleep 10
+    }
+    if($result -ne '0'){throw 'Nested interactive harness did not complete successfully'}
+    if($packet.lines -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
     Reboot-HostLab
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
