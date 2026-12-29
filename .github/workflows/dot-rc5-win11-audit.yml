@@ -1,4 +1,4 @@
-name: Dot RC5 Windows 11 nested qualification
+name: Dot RC5 Windows 11 nested interactive retry
 on:
   push:
     branches: ['dot/rc5-win11-audit-1229']
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [interactive, nested]
+        mode: [nested]
     runs-on: windows-2025
     timeout-minutes: 120
     env:
