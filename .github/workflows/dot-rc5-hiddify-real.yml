@@ -2,7 +2,7 @@ name: RC5 real Hiddify VLESS VM connection
 on:
   push:
     branches: [dot/rc5-hiddify-check-1230]
-    paths: [.github/workflows/dot-rc5-hiddify-real.yml]
+    paths: [.github/workflows/dot-rc5-hiddify-real.yml, scripts/dot-rc5-hiddify-real.ps1]
 permissions:
   contents: read
   actions: read
@@ -60,7 +60,7 @@ jobs:
             $ErrorActionPreference='Continue'
             & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ./scripts/dot-rc5-hiddify-real.ps1 *>&1 | ForEach-Object {
               $line=[string]$_
-              if($line -match '^PASS (original unattended Windows installation, guest reached via PowerShell Direct and setup marker verified|separate standard Workspace account|guest offline before Connect|external host IPv4 positive control|external host IPv6 positive control|exact subscription VLESS URI accepted in GUI|WPF imported vless and enabled (Guest|Smoke)|installed WPF Guest connection|real VLESS Reality profile connected from installed WPF GUI|host IP/DNS and default routes unchanged in VM-only mode|host Internet retained when VPN endpoint blocked|focused real profile checks|disposed test resources and temporary setup files|final host positive control native status=0)$' -or $line -match '^(PASS|FAIL|LIMIT|BLOCKED) (pre-connect|connected|VM only|VPN endpoint blocked|reconnect after endpoint outage|manual disconnect) (sample [0-9]+ (offline|host IP observed|response while offline|external IPv4 exit differs from host|[^0-9:]{1,55})|external UDP4 STUN reply differs from host HTTPS exit|external UDP4 witness unavailable|UDP host address|independent DNS comparison)$' -or $line -match '^FAIL WPF [a-z]+ [A-Za-z]+$') {
+              if($line -match '^PASS (original unattended Windows installation, guest reached via PowerShell Direct and setup marker verified|separate standard Workspace account|guest offline before Connect|external host IPv4 positive control|external host IPv6 positive control|exact subscription VLESS URI accepted in GUI|WPF imported vless and enabled (Guest|Smoke)|installed WPF Guest connection|real VLESS Reality profile connected from installed WPF GUI|host IP/DNS and default routes unchanged in VM-only mode|host Internet retained when VPN endpoint blocked|focused real profile checks|disposed test resources and temporary setup files|final host positive control native status=0)$' -or $line -match '^(PASS|FAIL|LIMIT|BLOCKED) (pre-connect|connected|VM only|VPN endpoint blocked|reconnect after endpoint outage|manual disconnect) (sample [0-9]+ (offline|host IP observed|response while offline|two HTTPS and DNS|incomplete active checks)|external UDP4 STUN reply differs from host HTTPS exit|external UDP4 witness unavailable|UDP host address|independent DNS comparison)$' -or $line -match '^FAIL WPF [a-z]+ [A-Za-z]+$') {
                 # Reject unexpected URL/raw IP and long tokens even in recognized messages.
                 if($line -notmatch '(https?://|vless://|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-|\b\d{1,3}(\.\d{1,3}){3}\b)'){Write-Host $line}
               }
