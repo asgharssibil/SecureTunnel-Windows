@@ -284,7 +284,7 @@ try {
                 if(!$ui.WaitForExit(35000)){$ui.Kill();$ui.WaitForExit()}
             }
             $lines=$ui.StandardOutput.ReadToEnd() -split "\r?\n"
-            $lines|Where-Object {$_ -match '^PASS WPF imported vless and enabled (Guest|Smoke)$|^PASS installed WPF Guest connection$|^FAIL WPF [a-z]+ [A-Za-z]+
+            $lines|Where-Object {$_ -match '^PASS WPF imported vless and enabled (Guest|Smoke)$|^PASS installed WPF Guest connection$|^FAIL WPF [a-z]+ [A-Za-z]+$'}|Write-Host
             $script:ui=$null
         }
         # The disposable runner contains only test profiles. Remove encrypted test vault between re-imports.
