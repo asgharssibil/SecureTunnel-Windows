@@ -251,7 +251,7 @@ $log='C:\STPower\interactive-safe.log'
 $code=1
 try{
     if([Diagnostics.Process]::GetCurrentProcess().SessionId -le 0){throw 'BLOCKED task started in noninteractive session'}
-    Write-Output 'OBSERVED network harness executing in interactive Windows 11 session'
+    Set-Content -LiteralPath $log -Value ('OBSERVED network harness executing in interactive Windows 11 session '+[Diagnostics.Process]::GetCurrentProcess().SessionId) -Encoding UTF8
     & .\inner-reboot.ps1 *>&1|ForEach-Object {
         $line="$_"
         if($line -match '^(PASS|FAIL|BLOCKED|OBSERVED|WPF startup|Service diagnostic:|Windows guest build)'){
@@ -260,7 +260,7 @@ try{
     }
     $code=0
 }catch{
-    Add-Content -LiteralPath $log -Value ("OBSERVED nested harness stopped: "+$_.Exception.GetType().Name) -Encoding UTF8
+    Add-Content -LiteralPath $log -Value ("OBSERVED nested harness stopped: "+$_.Exception.GetType().Name+" script line="+$_.InvocationInfo.ScriptLineNumber+" error ID="+(($_.FullyQualifiedErrorId -split ",")[0] -replace "[^A-Za-z0-9_.-]","")) -Encoding UTF8
     $message=$_.Exception.Message
     if($message -in 'No fresh verified UI connection','No connected guest positive control','Host baseline not restored','Guest online before Connect','No initial relay','Transfer or DNS failed','Nested host could not arm','Nested host could not disarm','Host internet remained available','DNS while off','Internet without VPN','Host changed'){
         Add-Content -LiteralPath $log -Value ("FAIL "+$message) -Encoding UTF8
@@ -275,6 +275,9 @@ try{
         $ErrorActionPreference='Stop'
         if((Get-FileHash C:\STPower\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash -ne $digest){throw 'Installer hash mismatch'}
         $user="$env:COMPUTERNAME\agent"
+        $tok=$null;$err=$null
+        $null=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tok,[ref]$err)
+        if($err.Count){throw 'Interactive wrapper parser error'}
         Set-Content -LiteralPath C:\STPower\run-interactive.ps1 -Value $body -Encoding UTF8
         $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
         $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\STPower\run-interactive.ps1'
@@ -282,24 +285,48 @@ try{
         Register-ScheduledTask -TaskName 'STDotNestedNetwork' -Action $action -Principal $principal -Settings $settings|Out-Null
         Start-ScheduledTask -TaskName 'STDotNestedNetwork'
     }
-    $limit=(Get-Date).AddMinutes(75)
-    $reported=0
-    $result=$null
-    while((Get-Date) -lt $limit){
-        $packet=Invoke-Command -Session $session -ScriptBlock {
-            $lines=@(Get-Content 'C:\STPower\interactive-safe.log' -ErrorAction SilentlyContinue)
-            $code=Get-Content 'C:\STPower\interactive-result.txt' -ErrorAction SilentlyContinue
-            [pscustomobject]@{lines=$lines;code=$code}
+    # Keep polling INSIDE the lab. Only an explicit existing terminal file
+    # ends the wait, never an empty/deserialized output property.
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $runStarted=Get-Date
+        $limit=$runStarted.AddMinutes(75)
+        $reported=0
+        $finished=$false
+        $lastState=''
+        while((Get-Date) -lt $limit){
+            $task=Get-ScheduledTask -TaskName 'STDotNestedNetwork'
+            $state=[string]$task.State
+            if($state -ne $lastState){
+                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
+                Write-Host ("OBSERVED interactive task state="+$state+" last result="+$info.LastTaskResult)
+                $lastState=$state
+            }
+            if(Test-Path -LiteralPath 'C:\STPower\interactive-safe.log'){
+                $lines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
+                if($lines.Count -gt $reported){
+                    $lines|Select-Object -Skip $reported|ForEach-Object{Write-Host $_}
+                    $reported=$lines.Count
+                }
+            }
+            if(Test-Path -LiteralPath 'C:\STPower\interactive-result.txt'){
+                $code=(Get-Content -LiteralPath 'C:\STPower\interactive-result.txt' -Raw).Trim()
+                Write-Host ("OBSERVED explicit harness result file code="+$code)
+                $finished=$true
+                if($code -ne '0'){throw 'Nested interactive harness exited with failure code'}
+                $finalLines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
+                if($finalLines -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
+                break
+            }
+            if($state -ne 'Running' -and ((Get-Date)-$runStarted).TotalSeconds -gt 120){
+                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
+                Write-Host ("BLOCKED interactive task ended without explicit result file; task code="+$info.LastTaskResult)
+                throw 'No terminal result from interactive task'
+            }
+            Start-Sleep 10
         }
-        if($packet.lines.Count -gt $reported){
-            $packet.lines|Select-Object -Skip $reported|Write-Host
-            $reported=$packet.lines.Count
-        }
-        if($null -ne $packet.code){$result=$packet.code;break}
-        Start-Sleep 10
+        if(!$finished){throw 'Nested interactive harness did not finish in time'}
     }
-    if($result -ne '0'){throw 'Nested interactive harness did not complete successfully'}
-    if($packet.lines -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
     Reboot-HostLab
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
