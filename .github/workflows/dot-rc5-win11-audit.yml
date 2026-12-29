@@ -1,4 +1,4 @@
-name: Dot RC5 Windows 11 nested interactive retry
+name: Dot RC5 Windows 11 nested diagnostic completion
 on:
   push:
     branches: ['dot/rc5-win11-audit-1229']
@@ -59,4 +59,14 @@ jobs:
             $null=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path "./scripts/$name").Path,[ref]$tokens,[ref]$errors)
             if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw "Test harness parser error in $name"}
           }
+          # Establish whether IPv6 is actually available before claiming any public-v6 coverage.
+          $v6Route=@(Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue).Count
+          $v6Ok=$false
+          foreach($url in 'https://api64.ipify.org','https://ipv6.icanhazip.com'){
+            $reply=& curl.exe --noproxy '*' -6 -fs --max-time 8 $url 2>$null
+            $address=$null
+            if($LASTEXITCODE -eq 0 -and [Net.IPAddress]::TryParse(([string]$reply).Trim(),[ref]$address) -and $address.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetworkV6){$v6Ok=$true}
+          }
+          Write-Host ("OBSERVED outer runner IPv6 default routes="+$v6Route+" public HTTPS control="+$v6Ok)
+          if(!$v6Ok){Write-Host 'BLOCKED public IPv6 positive control absent on outer runner'}
           & ./scripts/powerlab.ps1
