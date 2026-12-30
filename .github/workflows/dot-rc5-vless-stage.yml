@@ -1,0 +1,118 @@
+name: RC5 Win11 nested synthetic VLESS stage audit
+on:
+  push:
+    branches: [dot/rc5-win11-audit-1229]
+    paths: [.github/workflows/dot-rc5-vless-stage.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GUEST_RELEASE: '11'
+      WINDOWS_ONLY: '0'
+      ST_LAB_MODE: nested
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52281900014
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52281900014
+      - name: Verify published installer and record synthetic VLESS stage IDs
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $setup.FullName).Hash -ne '4dd3a866ffb7669a099f13d110b443cd387702108a4f50a8313f8c9499a01b78'){throw 'Unexpected original installer'}
+          Write-Host 'PASS exact RC5 installer hash; no product rebuild; synthetic-only'
+          function Patch([string]$p,[string]$old,[string]$new){
+            $s=Get-Content -LiteralPath $p -Raw
+            if(!$s.Contains($old)){throw 'Missing expected test-harness marker'}
+            $s=$s.Replace($old,$new)
+            Set-Content -LiteralPath $p -Value $s -Encoding UTF8
+          }
+          $cs='./scripts/guest-window/Program.cs'
+          # Only the disposable test harness writes fixed stage markers, not the installed binary.
+          Patch $cs 'static int Main(string[] args){' 'static int Main(string[] args){ void Mark(string v) { if(args.Length==4&&args[3]=="Guest") File.AppendAllText(args[1]+".stages",v+Environment.NewLine); } Mark("entry");'
+          Patch $cs 'var app=new Application();' 'Mark("pre_app"); var app=new Application(); Mark("app_created");'
+          Patch $cs 'var w=new MainWindow();' 'var w=new MainWindow(); Mark("window_created");'
+          Patch $cs 'var stage="startup";' 'var stage="startup"; Mark("loaded");'
+          Patch $cs 'await Until(()=>Find<TextBlock>("ProfilesStatus").Text.StartsWith("Saved profiles"));' 'await Until(()=>Find<TextBlock>("ProfilesStatus").Text.StartsWith("Saved profiles")); Mark("profiles_ready");'
+          Patch $cs 'var server=Console.In.ReadToEnd().Trim();' 'var server=Console.In.ReadToEnd().Trim(); Mark("stdin_received");'
+          Patch $cs 'var dialog=app.Windows.OfType<Window>().Single(x=>x.Title=="Import profile");' 'var dialog=app.Windows.OfType<Window>().Single(x=>x.Title=="Import profile"); Mark("import_dialog");'
+          Patch $cs 'await Until(()=>profiles.Items.Count>old.Count);' 'await Until(()=>profiles.Items.Count>old.Count); Mark("import_accepted");'
+          Patch $cs 'await Until(()=>Find<Button>("ConnectButton").IsEnabled);' 'await Until(()=>Find<Button>("ConnectButton").IsEnabled); Mark("connect_enabled");'
+          Patch $cs 'Click(Find<Button>("ConnectButton"));' 'Mark("connect_click"); Click(Find<Button>("ConnectButton")); Mark("connect_dispatched");'
+          Patch $cs 'if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}' 'if(!status.Text.Contains("verified exit")){Mark("not_verified"); Console.WriteLine("FAIL VM connection not verified");app.Shutdown(3);return;}'
+          Patch $cs 'File.WriteAllText(args[1],"ready");' 'Mark("verified_exit"); File.WriteAllText(args[1],"ready");'
+          Patch $cs '}catch(Exception e){' '}catch(Exception e){ Mark("exception_"+stage.Replace(" ","_"));'
+          $inner='./scripts/inner-reboot.ps1'
+          $old='$profile=@{type=''shadowsocks'';server=''10.77.0.1'';server_port=18991;method=''aes-256-gcm'';password=$key}|ConvertTo-Json -Compress'
+          $new='$profile="vless://${uuid}@10.77.0.1:18992?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"'
+          Patch $inner $old $new
+          # Only log fixed identifiers, regardless of app output or profile.
+          $old='if(!(Test-Path $ready)){'
+          $new=@'
+          $stagePath=$ready+'.stages'
+          if(Test-Path -LiteralPath $stagePath){
+              Get-Content -LiteralPath $stagePath|Where-Object {$_ -match '^(entry|pre_app|app_created|window_created|loaded|profiles_ready|stdin_received|import_dialog|import_accepted|connect_enabled|connect_click|connect_dispatched|verified_exit|not_verified|exception_[a-z_]+)$'}|ForEach-Object {Write-Output ("OBSERVED VLESS stage="+$_)}
+          }else{Write-Output 'OBSERVED VLESS stage file absent'}
+          if($ui.HasExited){Write-Output ("OBSERVED VLESS UI exit code="+$ui.ExitCode)}
+          if(!(Test-Path $ready)){
+          '@
+          Patch $inner $old $new
+          Patch $inner "LocalPort 18991 -State Listen" "LocalPort 18992 -State Listen"
+          $s=Get-Content -LiteralPath $inner -Raw
+          $cut=$s.IndexOf('    # The outer runner uses PowerShell Direct and retains an independent')
+          if($cut -lt 0){throw 'Missing focused stop marker'}
+          $suffix=@'
+              Write-Output 'PASS synthetic VLESS HTTPS, TCP/UDP/DNS witness and unchanged host baseline'
+              if(!$ui.HasExited){Set-Content $stop 'stop';if(!$ui.WaitForExit(35000)){throw 'No disconnect acknowledgment'}}
+              Invoke-Command -Session $session -ScriptBlock {
+                  $ErrorActionPreference='Continue'
+                  foreach($n in 1..3){
+                      $null=& curl.exe --noproxy '*' -4 -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
+                      if(!$LASTEXITCODE){throw 'Internet without VPN'}
+                      Clear-DnsClientCache
+                      if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS while off'}
+                  }
+              }
+              Write-Output 'PASS three offline guest checks after disconnect'
+          } catch {throw}
+          '@
+          Set-Content -LiteralPath $inner -Value ($s.Substring(0,$cut)+$suffix) -Encoding UTF8
+          # Return immediately after the focused nested test, rather than doing the old host reboot suite.
+          $outer='./scripts/powerlab.ps1'
+          $s=Get-Content -LiteralPath $outer -Raw
+          $i=$s.IndexOf("    Reboot-HostLab",[StringComparison]::Ordinal)
+          $anchor=$s.IndexOf("if(!"+'$finished'+")")
+          if($anchor -lt 0){throw 'Missing interactive completion anchor'}
+          $i=$s.IndexOf("    Reboot-HostLab",$anchor,[StringComparison]::Ordinal)
+          if($i -lt 0){throw 'Missing post-test reboot marker'}
+          $s=$s.Insert($i,"    return"+[Environment]::NewLine)
+          Set-Content -LiteralPath $outer -Value $s -Encoding UTF8
+          foreach($p in $inner,$outer){
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p).Path,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object{Write-Host ("Harness parse error line "+$_.Extent.StartLineNumber+" "+$_.Message)};throw 'Test harness parser error'}
+          }
+          & ./scripts/powerlab.ps1
