@@ -214,6 +214,10 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
+    if($env:ST_LAB_MODE -eq 'direct'){
+        . (Join-Path $PSScriptRoot 'measure-vless.ps1')
+        return
+    }
     $failed=@()
     $scopes=@('Guest','Windows')
     if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}

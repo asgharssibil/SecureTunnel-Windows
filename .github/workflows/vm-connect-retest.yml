@@ -1,0 +1,63 @@
+name: RC5.3 pinned Windows 11 VLESS verification
+on:
+  push:
+    branches: [codex/rc53-vless-evidence-1231]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [direct]
+    runs-on: ${{ contains(fromJSON('["direct","stall"]'), matrix.scenario) && 'windows-2022' || 'windows-2025' }}
+    timeout-minutes: 125
+    env:
+      GUEST_RELEASE: '11'
+      WINDOWS_ONLY: '0'
+      ST_LAB_MODE: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52962475673
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52962475673
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise pinned installer and record only sanitized measurements
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $setup.FullName).Hash -ne '2bc0e0fe54d2ad260a2d8a75e0fcacb92a7ab9690388ec9a8849cba17e288861'){throw 'Unexpected installer'}
+          Write-Host ("PASS exact installer "+(Get-FileHash $setup.FullName).Hash)
+          foreach($script in Get-ChildItem scripts -Filter *.ps1){
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
+          }
+          # This observer has no application imports, service IPC, proxy, or TUN binding.
+          $env:CGO_ENABLED='0'
+          go build -trimpath -o .\dot-setup\independent.exe .\scripts\independent.go
+          if($LASTEXITCODE){throw 'Observer build failed'}
+          python -c "import shutil; from pip._vendor import certifi; shutil.copyfile(certifi.where(), 'dot-setup/mozilla.pem')"
+          if($LASTEXITCODE){throw 'Independent CA bundle unavailable'}
+          $sample=& .\dot-setup\independent.exe .\dot-setup\mozilla.pem direct
+          if($LASTEXITCODE -or $sample -notmatch '^ip=[0-9.]+$'){throw 'Observer failed its host positive control'}
+          Write-Host 'PASS independent TLS host control with separate Mozilla roots'
+          if($env:ST_LAB_MODE -eq 'direct'){./scripts/guest-e2e.ps1}else{./scripts/powerlab.ps1}
