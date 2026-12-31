@@ -236,6 +236,10 @@ try {
     Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
     Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
     Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
+    # Bound CPU only for this disposable Windows host, after its initial setup.
+    if($role -ne 'Lab' -or $id -ne (Get-VM -Name $agent).Id){throw 'Wrong test host'}
+    Set-VMProcessor -VMName $agent -Maximum 55
+    Write-Output 'OBSERVED host processor cap 55 percent for slower startup replay'
     # Launch the test harness in the actual interactive user session, not
     # a PowerShell Direct process. Service control and recovery stay out-of-band.
     $taskBody=@'
@@ -281,7 +285,7 @@ try{
         Set-Content -LiteralPath C:\STPower\run-interactive.ps1 -Value $body -Encoding UTF8
         $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
         $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\STPower\run-interactive.ps1'
-        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 75)
+        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 90)
         Register-ScheduledTask -TaskName 'STDotNestedNetwork' -Action $action -Principal $principal -Settings $settings|Out-Null
         Start-ScheduledTask -TaskName 'STDotNestedNetwork'
     }
@@ -290,7 +294,7 @@ try{
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
         $runStarted=Get-Date
-        $limit=$runStarted.AddMinutes(75)
+        $limit=$runStarted.AddMinutes(90)
         $reported=0
         $finished=$false
         $lastState=''

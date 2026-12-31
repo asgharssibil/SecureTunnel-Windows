@@ -223,11 +223,12 @@ try {
         }
         while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){
             Start-Sleep 3
+            $psCount=@(Get-Process powershell -ErrorAction SilentlyContinue).Count
             $relay=[bool](Get-Process SecureTunnel.Relay -ErrorAction SilentlyContinue)
             $gw=[bool](Get-Process SecureTunnel.Profiles -ErrorAction SilentlyContinue)
             try{
                 $state=Invoke-Command -Session $session -ScriptBlock $witness -ErrorAction Stop
-                Write-Output ("OBSERVED connect seconds="+[int]$watch.Elapsed.TotalSeconds+" gateway=$gw relay=$relay "+$state)
+                Write-Output ("OBSERVED connect seconds="+[int]$watch.Elapsed.TotalSeconds+" powershellCount=$psCount gateway=$gw relay=$relay "+$state)
             }catch{Write-Output 'OBSERVED independent guest check unavailable'}
         }
         Write-Output ("OBSERVED end seconds="+[int]$watch.Elapsed.TotalSeconds)

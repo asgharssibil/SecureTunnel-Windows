@@ -1,4 +1,4 @@
-name: RC5 original VM-only Connect with simultaneous independent guest HTTPS, DNS and transfer evidence
+name: RC5 unchanged installer with a CPU-limited disposable host and concurrent guest checks
 on:
   push:
     branches: [codex/rc5-timeout-observe-1231]
@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       GUEST_RELEASE: '11'
       WINDOWS_ONLY: '0'
@@ -142,8 +142,10 @@ jobs:
           } catch {throw}
           '@
           Set-Content -LiteralPath $inner -Value ($s.Substring(0,$cut)+$suffix) -Encoding UTF8
+          Patch $inner "'-InstallTimeoutMinutes','42'" "'-InstallTimeoutMinutes','66'"
           # Return immediately after the focused nested test, rather than doing the old host reboot suite.
           $outer='./scripts/powerlab.ps1'
+          Patch $outer 'PASS Windows host active VPN before reboot' 'PASS three offline guest checks after disconnect'
           $s=Get-Content -LiteralPath $outer -Raw
           $i=$s.IndexOf("    Reboot-HostLab",[StringComparison]::Ordinal)
           $anchor=$s.IndexOf("if(!"+'$finished'+")")
