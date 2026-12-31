@@ -33,12 +33,18 @@ function Copy-GuestEngine {
     foreach($name in 'sing-box.exe','wintun.dll','SecureTunnel.Profiles.exe'){
         $manifest[$name]=(Get-FileHash -LiteralPath (Join-Path $shared.Root $name) -Algorithm SHA256).Hash
     }
-    $missing=@(Invoke-Command -Session $session -ArgumentList $dir,$manifest -ScriptBlock {
-        param($dir,$manifest)
+    $shared.Dirty=$true
+    $missing=@(Invoke-Command -Session $session -ArgumentList $dir,$manifest,$shared.Owner -ScriptBlock {
+        param($dir,$manifest,$owner)
         $ErrorActionPreference='Stop'
         $null=New-Item -ItemType Directory -Force -Path $dir
         if((Get-Item $dir).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected directory'}
         if(Get-Process sing-box -ErrorAction SilentlyContinue){throw 'A guest engine is already running'}
+        # An interrupted guest may resume after the host's cleanup window.
+        # Record ownership before starting a copy or changing a route.
+        $marker=Join-Path $dir 'pending.run'
+        if(Test-Path -LiteralPath $marker){throw 'Guest cleanup pending'}
+        [IO.File]::WriteAllText($marker,$owner)
         foreach($name in $manifest.Keys){
             $file=Join-Path $dir $name
             if(!(Test-Path -LiteralPath $file)){ $name;continue }
@@ -88,6 +94,7 @@ function Start-GuestTunnel {
     Invoke-Command -Session $session -ArgumentList $shared.Dir,$shared.Key,$shared.Owner -ScriptBlock {
         param($dir,$key,$owner)
         $ErrorActionPreference='Stop'
+        if([IO.File]::ReadAllText((Join-Path $dir 'pending.run')) -cne $owner){throw 'Stale connection'}
         $nic=@(Get-NetIPAddress -IPAddress 10.77.0.2)
         if($nic.Count -ne 1 -or (Get-Process sing-box -ErrorAction SilentlyContinue)){throw 'Unexpected guest state'}
         $nic=$nic[0]
@@ -133,29 +140,35 @@ function Start-GuestTunnel {
     $shared.Key=$null
 }
 function Wait-GuestAdapter {
-    $shared.Error='engine'
-    Invoke-Command -Session $session -ScriptBlock {
+    $shared.Error='session'
+    $result=Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
+        if(!$global:stWorker){return 'engine'}
         while(!$global:stWorker.HasExited){
             $a=Get-NetAdapter -Name STGuest -ErrorAction SilentlyContinue
-            if($a.Status -eq 'Up' -and (Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue)){return}
+            if($a.Status -eq 'Up' -and (Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue)){return 'ready'}
             Start-Sleep -Milliseconds 250
         }
-        throw 'Guest engine exited'
-    }|Out-Null
+        return 'engine'
+    }
+    if($result -ceq 'engine'){$shared.Error='engine';throw 'Engine ended'}
+    if($result -cne 'ready'){$shared.Error='adapter';throw 'No adapter'}
 }
 function Test-GuestExit([int]$Tries){
     $shared.Error='probe'
-    $res=Invoke-Command -Session $session -ArgumentList $shared.Dir,$Tries -ScriptBlock {
-        param($dir,$tries)
+    $res=Invoke-Command -Session $session -ArgumentList $shared.Dir,$Tries,$shared.Owner -ScriptBlock {
+        param($dir,$tries,$owner)
         $ErrorActionPreference='Stop'
         $v=[Diagnostics.ProcessStartInfo]::new()
         $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.UseShellExecute=$false
         $v.RedirectStandardOutput=$true;$v.RedirectStandardError=$true;$v.CreateNoWindow=$true
         for($i=0;$i -lt $tries;$i++){
             if(!$global:stWorker -or $global:stWorker.HasExited){throw 'Guest offline'}
+            $stamp=Join-Path $dir ($owner+'.probe')
+            if([IO.File]::ReadAllText((Join-Path $dir 'pending.run')) -cne $owner){throw 'Stale connection'}
             $c=[Diagnostics.Process]::Start($v)
             try{
+                [IO.File]::WriteAllText($stamp,("$($c.Id) "+$c.StartTime.ToUniversalTime().Ticks))
                 $output=$c.StandardOutput.ReadToEndAsync()
                 $err=$c.StandardError.ReadToEndAsync()
                 if(!$c.WaitForExit(9500)){return 'timeout'}
@@ -165,6 +178,7 @@ function Test-GuestExit([int]$Tries){
                 if($detail -match 'certificate|roots' -or $i -eq $tries-1){return $detail}
             }finally{
                 if(!$c.HasExited){$c.Kill();$null=$c.WaitForExit(1000)}
+                if($c.HasExited -and (Test-Path -LiteralPath $stamp)){Remove-Item -LiteralPath $stamp -Force}
                 $c.Dispose()
             }
             Start-Sleep -Milliseconds 400
@@ -173,38 +187,71 @@ function Test-GuestExit([int]$Tries){
     # This is untrusted guest data. The controller accepts a fixed protocol only.
     $shared.Probe=$res
 }
+# Only the fixed guest directory and a validated run id are used. A guest
+# never supplies a host path or chooses the program that can be stopped.
+function Clear-GuestRun($Connection,[bool]$Recover){
+    Invoke-Command -Session $Connection -ArgumentList $shared.Dir,$shared.Owner,$Recover -ScriptBlock {
+        param($dir,$owner,$recover)
+        $ErrorActionPreference='Stop'
+        $marker=Join-Path $dir 'pending.run'
+        if(!(Test-Path -LiteralPath $marker)){return}
+        if((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected directory'}
+        $pending=[IO.File]::ReadAllText($marker)
+        if($pending -cnotmatch '\A[a-f0-9]{32}\z'){throw 'Invalid ownership marker'}
+        if(!$recover -and $pending -cne $owner){throw 'Different active session'}
+        $owner=$pending
+        $zip=Join-Path $dir ($owner+'.zip')
+        $stamp=Join-Path $dir ($owner+'.route')
+        foreach($kind in '.pid','.probe'){
+            $path=Join-Path $dir ($owner+$kind)
+            if(!(Test-Path -LiteralPath $path)){continue}
+            $binary=if($kind -eq '.pid'){'sing-box.exe'}else{'SecureTunnel.Profiles.exe'}
+            $parts=[IO.File]::ReadAllText($path).Split(' ')
+            $proc=Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+            if($proc -and $proc.StartTime.ToUniversalTime().Ticks -eq [long]$parts[1] ){
+                if($proc.Path -ne (Join-Path $dir $binary)){throw 'Unexpected guest process'}
+                $proc.Kill()
+                if(!$proc.WaitForExit(4000)){throw 'Engine retirement pending'}
+            }
+            Remove-Item -LiteralPath $path -Force
+        }
+        if(Test-Path -LiteralPath $stamp){
+            $idx=[int][IO.File]::ReadAllText($stamp)
+            $route=@{InterfaceIndex=$idx;DestinationPrefix='0.0.0.0/0';NextHop='10.77.0.1';PolicyStore='ActiveStore'}
+            if(Get-NetRoute @route -ErrorAction SilentlyContinue){
+                Remove-NetRoute @route -Confirm:$false -ErrorAction Stop
+            }
+            if(Get-NetRoute @route -ErrorAction SilentlyContinue){throw 'Route retirement pending'}
+            Remove-Item -LiteralPath $stamp -Force
+        }
+        if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}
+        Remove-Item -LiteralPath $marker -Force
+    }|Out-Null
+}
 function Remove-GuestChanges {
     if($shared.Dirty -or $shared.Uploading){
-        if(!$session -or $session.State -ne 'Opened' -or $session.Availability -ne 'Available'){
-            $session=New-PSSession -VMId $shared.Id -Credential $shared.Cred
+        # A pause can invalidate an otherwise Opened PowerShell Direct
+        # session immediately. The host relay is already closed. Retry a
+        # fresh session only while the supervisor's cleanup budget remains.
+        $connection=$session
+        for($try=0;$try -lt 36;$try++){
+            try{
+                if((Get-VM -Id $shared.Id).State -ne 'Running'){throw 'Guest unavailable'}
+                if(!$connection -or $connection.State -ne 'Opened' -or $connection.Availability -ne 'Available'){
+                    $connection=New-PSSession -VMId $shared.Id -Credential $shared.Cred
+                }
+                Clear-GuestRun $connection $false
+                $shared.Dirty=$false
+                $shared.Uploading=$false
+                break
+            }catch{
+                if($connection -and $connection -ne $session){Remove-PSSession $connection -ErrorAction SilentlyContinue}
+                $connection=$null
+                Start-Sleep -Milliseconds 450
+            }
         }
-        Invoke-Command -Session $session -ArgumentList $shared.Dir,$shared.Owner,$shared.RemoteZip -ScriptBlock {
-            param($dir,$owner,$zip)
-            $ErrorActionPreference='Stop'
-            $path=Join-Path $dir ($owner+'.pid')
-            $stamp=Join-Path $dir ($owner+'.route')
-            $clean=$true
-            if(Test-Path -LiteralPath $path){
-                $parts=[IO.File]::ReadAllText($path).Split(' ')
-                $proc=Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
-                if($proc -and $proc.StartTime.ToUniversalTime().Ticks -eq [long]$parts[1] -and $proc.Path -eq "$dir\sing-box.exe"){
-                    $proc.Kill()
-                    $clean=$proc.WaitForExit(4000)
-                }
-                if($clean){Remove-Item -LiteralPath $path -Force}
-            }
-            if(Test-Path -LiteralPath $stamp){
-                $idx=[int][IO.File]::ReadAllText($stamp)
-                $route=@{InterfaceIndex=$idx;DestinationPrefix='0.0.0.0/0';NextHop='10.77.0.1';PolicyStore='ActiveStore'}
-                if(Get-NetRoute @route -ErrorAction SilentlyContinue){
-                    Remove-NetRoute @route -Confirm:$false -ErrorAction Stop
-                }
-                if(Get-NetRoute @route -ErrorAction SilentlyContinue){throw 'Route retirement pending'}
-                Remove-Item -LiteralPath $stamp -Force
-            }
-            if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}
-            if(!$clean){throw 'Engine retirement pending'}
-        }|Out-Null
+        if($shared.Dirty -or $shared.Uploading){throw 'Guest cleanup unavailable'}
+        if($connection -and $connection -ne $session){Remove-PSSession $connection -ErrorAction SilentlyContinue}
     }
-    if($session){Remove-PSSession $session}
+    if($session){Remove-PSSession $session -ErrorAction SilentlyContinue}
 }

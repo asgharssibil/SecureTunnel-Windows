@@ -51,3 +51,29 @@ Confirm-Exit
 if($writer.ToString() -match '192\.0|guest-private-data'){throw 'Unsanitized diagnostic'}
 $space.Dispose()
 Write-Output 'PASS cancellation, independent DNS, route, HTTPS, mismatch, invalid data and redaction'
+
+# Reproduce the cleanup race when Hyper-V pauses our disposable guest.
+# No VM commands in this scope can access a real machine.
+& {
+    . (Join-Path $root 'Guest-Operations.ps1')
+    $shared=[hashtable]::Synchronized(@{Dirty=$true;Uploading=$true;Id=[guid]::NewGuid()})
+    $session=[pscustomobject]@{State='Opened';Availability='Available';Old=$true}
+    $counts=@{State=0;Open=0;Clear=0;Close=0}
+    function Get-VM($Id) {
+        $counts.State++
+        if($counts.State -eq 1){return @{State='Paused'}}
+        return @{State='Running'}
+    }
+    function New-PSSession($VMId,$Credential) {
+        $counts.Open++
+        return [pscustomobject]@{State='Opened';Availability='Available';Old=$false}
+    }
+    function Remove-PSSession($InputObject,$ErrorAction) {$counts.Close++}
+    function Clear-GuestRun($Connection,$Recover) {
+        $counts.Clear++
+        if($Connection.Old -or $Recover -or $counts.Clear -eq 1){throw 'Stale session'}
+    }
+    Remove-GuestChanges
+    if($shared.Dirty -or $shared.Uploading -or $counts.Open -ne 2 -or $counts.Clear -ne 2 -or $counts.Close -ne 3){throw 'Guest cleanup retry failed'}
+    Write-Output 'PASS cleanup after paused guest and lost PowerShell Direct session'
+}

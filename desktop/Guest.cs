@@ -67,7 +67,7 @@ public partial class MainWindow
         ["cleanup"]="Cleanup"
     };
     private static readonly HashSet<string> GuestErrors=new(
-        ("failed timeout cancelled network policy vm service credentials session directory compress copy hash setup engine "+
+        ("failed timeout cancelled network policy vm service credentials session recovery directory compress copy hash setup engine "+
          "pipe vault profile bootstrap resolve config random listener binary busy wfp interface lease health certificate "+
          "transport http body exit probe adapter route roots mismatch https-skip https-certificate https-transport "+
          "https-http https-body https-timeout dns-failed dns-timeout dns-skip").Split(' '));

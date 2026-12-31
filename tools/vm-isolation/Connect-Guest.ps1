@@ -71,7 +71,7 @@ function Invoke-Bounded([scriptblock]$Action) {
         if($pending -and !$pending.IsCompleted){
             $script:abandoned=$op
             $script:space=$null
-            $null=$op.BeginStop($null,$null)
+            $script:abandonedStop=$op.BeginStop($null,$null)
         }else{$op.Dispose()}
     }
 }
@@ -153,6 +153,8 @@ try {
         $shared.Cred=[pscredential]::new('agent',$secure)
         $shared.Error='session'
         $session=New-PSSession -VMId $shared.Id -Credential $shared.Cred
+        $shared.Error='recovery'
+        Clear-GuestRun $session $true
     }
     Start-Stage transfer 120
     Invoke-Bounded {Copy-GuestEngine}
@@ -196,6 +198,10 @@ try {
     $retiring=$true
     $clean=$true
     try{Stop-Relay}catch{$clean=$false}
+    if($abandoned){
+        # A remote write that has just been stopped must not race cleanup.
+        try{$null=$abandonedStop.AsyncWaitHandle.WaitOne(1500)}catch{}
+    }
     $shared.Key=$null
     if($space -or $shared.Dirty -or $shared.Uploading){
         try{

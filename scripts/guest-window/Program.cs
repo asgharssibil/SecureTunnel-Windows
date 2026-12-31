@@ -108,7 +108,7 @@ class Program {
      var log=Find<TextBox>("GuestReport");
      if(log!=null){
       foreach(var line in log.Text.Split('\n')){
-       if(System.Text.RegularExpressions.Regex.IsMatch(line,@"^\d+[.,]\d+s  [A-Za-z0-9 /·()+-]{1,120}\r?$"))
+       if(System.Text.RegularExpressions.Regex.IsMatch(line,@"^\d+[.,]\d+s  [A-Za-z0-9 ,/·()+-]{1,120}\r?$"))
         Console.WriteLine("STAGE "+line.Trim());
       }
      }
