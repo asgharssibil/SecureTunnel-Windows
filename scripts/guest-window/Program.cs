@@ -67,6 +67,10 @@ class Program {
     var server=Console.In.ReadToEnd().Trim();
     var profiles=Find<ComboBox>("ConnectionProfile");
     var old=profiles.Items.Cast<ProfileItem>().Select(p=>p.Id).ToHashSet();
+    ProfileItem added;
+    if(args[3]=="Reuse"){
+     added=profiles.Items.Cast<ProfileItem>().Single(p=>p.Protocol=="vless");
+    }else{
     _=w.Dispatcher.BeginInvoke(new Action(()=>{
      var dialog=app.Windows.OfType<Window>().Single(x=>x.Title=="Import profile");
      var controls=((DockPanel)dialog.Content).Children;
@@ -75,7 +79,8 @@ class Program {
     }));
     Click(Find<Button>("PasteProfile"));
     await Until(()=>profiles.Items.Count>old.Count);
-    var added=profiles.Items.Cast<ProfileItem>().Where(p=>!old.Contains(p.Id)).OrderByDescending(p=>p.Protocol=="vless").First();
+    added=profiles.Items.Cast<ProfileItem>().Where(p=>!old.Contains(p.Id)).OrderByDescending(p=>p.Protocol=="vless").First();
+    }
     profiles.SelectedItem=added;
     Find<TabControl>("Sections").SelectedIndex=0;
     Find<TextBox>("VmName").Text=args[0];

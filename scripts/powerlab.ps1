@@ -160,7 +160,38 @@ try {
         $null=Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All -NoRestart
         Write-Output 'PASS Windows 11 host feature enabled'
     }
+    # Retry uses a real interactive desktop rather than the PowerShell Direct
+    # noninteractive session for the WPF network controls. Lab remains disconnected.
+    if($role -ne 'Lab' -or (Get-VMNetworkAdapter -VMName $agent).SwitchName){throw 'Expected isolated disposable lab before sign-in'}
+    Invoke-Command -Session $session -ArgumentList $cred -ScriptBlock {
+        param([pscredential]$account)
+        $ErrorActionPreference='Stop'
+        $w='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        Set-ItemProperty $w -Name DefaultUserName -Value 'agent'
+        Set-ItemProperty $w -Name DefaultDomainName -Value $env:COMPUTERNAME
+        Set-ItemProperty $w -Name DefaultPassword -Value ($account.GetNetworkCredential().Password)
+        Set-ItemProperty $w -Name AutoAdminLogon -Value '1'
+        New-ItemProperty $w -Name AutoLogonCount -PropertyType DWord -Value 1 -Force|Out-Null
+    }
     Reboot-HostLab
+    Invoke-Command -Session $session -ScriptBlock {
+        $ErrorActionPreference='Stop'
+        $logged=$false
+        $until=(Get-Date).AddMinutes(3)
+        try{
+            do{
+                $logged=@(Get-Process explorer -ErrorAction SilentlyContinue|Where-Object SessionId -gt 0).Count -gt 0
+                if(!$logged){Start-Sleep 3}
+            }until($logged -or (Get-Date) -gt $until)
+        }finally{
+            $w='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            Set-ItemProperty $w -Name AutoAdminLogon -Value '0'
+            Remove-ItemProperty $w -Name DefaultPassword -ErrorAction SilentlyContinue
+            Remove-ItemProperty $w -Name AutoLogonCount -ErrorAction SilentlyContinue
+        }
+        if(!$logged){throw 'BLOCKED no interactive Windows 11 session after sign-in'}
+        Write-Output 'PASS Windows 11 interactive desktop established; temporary sign-in password removed before networking'
+    }
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
         $v=Get-Volume -FileSystemLabel STLabData
@@ -204,57 +235,149 @@ try {
     }
     Copy-Item -Path '.\dot-setup\*' -Destination "$labDir\dot-setup" -ToSession $session
     Copy-Item -Path "$harness\GuestWindow.*" -Destination "$labDir\harness" -ToSession $session
-    Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1,.\scripts\rc5-nic.ps1 -Destination $labDir -ToSession $session
-    $ready=Invoke-Command -Session $session -ArgumentList $expected,$env:GITHUB_ACTIONS,$env:RUNNER_ENVIRONMENT,$external -ScriptBlock {
-        param($digest,$ci,$runner,$remoteProfile)
-        $env:GITHUB_ACTIONS=$ci
-        $env:RUNNER_ENVIRONMENT=$runner
+    Copy-Item -Path .\scripts\start-fixture.ps1,.\scripts\inner-reboot.ps1 -Destination $labDir -ToSession $session
+    Copy-Item -Path .\cmd\stprofiles\trace-roots.pem -Destination "$labDir\roots.pem" -ToSession $session
+    # The independent peer lives on the outer hypervisor. It accepts only the
+    # lab's Win11 address over this private switch, with fixed test targets.
+    if($env:ST_LAB_MODE -eq 'independent'){
+        $engine=Join-Path $root 'sing-box.exe'
+        $pair=& $engine generate reality-keypair
+        $priv=($pair -match 'PrivateKey:') -replace '^.*PrivateKey:\s*',''
+        $pub=($pair -match 'PublicKey:') -replace '^.*PublicKey:\s*',''
+        $priv=("$priv").Trim();$pub=("$pub").Trim()
+        $uuid=[guid]::NewGuid().ToString()
+        if($priv.Length -ne 43 -or $pub.Length -ne 43){throw 'Ephemeral keys unavailable'}
+        $dns='1.1.1.1'
+        $public=[bool](Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -TcpOnly -Server $dns -ErrorAction SilentlyContinue|Where-Object IPAddress)
+        if(!$public){
+            $dns='168.63.129.16'
+            if(!(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -TcpOnly -Server $dns -ErrorAction SilentlyContinue|Where-Object IPAddress)){throw 'BLOCKED no independent DNS control'}
+            Write-Output 'BLOCKED public TCP DNS control failed, lab peer uses platform DNS'
+        }else{Write-Output 'PASS public TCP DNS positive control on separate server'}
+        $cfg=@{
+            log=@{disabled=$true}
+            inbounds=@(@{type='vless';tag='vl';listen='10.243.18.1';listen_port=18992;users=@(@{uuid=$uuid});tls=@{enabled=$true;server_name='cloudflare-dns.com';reality=@{enabled=$true;handshake=@{server='1.1.1.1';server_port=443};private_key=$priv;short_id=@('aabbccdd')}}})
+            outbounds=@(@{type='direct';tag='direct'})
+            route=@{rules=@(
+                @{ip_cidr=@('1.1.1.1/32');port=53;network='tcp';action='route';outbound='direct';override_address=$dns},
+                @{ip_cidr=@('1.1.1.1/32');port=443;network='tcp';action='route';outbound='direct'},
+                @{ip_cidr=@('198.18.11.7/32');port=18443;network='tcp';action='route';outbound='direct';override_address='1.1.1.1';override_port=443},
+                @{action='reject'}
+            )}
+        }
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=$engine;$info.WorkingDirectory=$root;$info.Arguments='run -c stdin'
+        $info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardError=$true
+        $extPeer=[Diagnostics.Process]::Start($info)
+        $null=$extPeer.StandardError.ReadToEndAsync()
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($cfg|ConvertTo-Json -Compress -Depth 14))
+        $extPeer.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+        $extPeer.StandardInput.BaseStream.Close()
+        [Array]::Clear($bytes,0,$bytes.Length)
+        $cfg=$null;$priv=$null;$pair=$null
+        Start-Sleep 2
+        if($extPeer.HasExited){throw 'Ephemeral server failed'}
+        New-NetFirewallRule -DisplayName 'Private VLESS witness' -Group $tag -Direction Inbound -Action Allow -Protocol TCP -Program $engine -LocalAddress 10.243.18.1 -RemoteAddress 10.243.18.2 -LocalPort 18992|Out-Null
+        Invoke-Command -Session $session -ArgumentList $pub,$uuid -ScriptBlock {
+            param($pub,$uuid)
+            $ErrorActionPreference='Stop'
+            $blob=ConvertTo-SecureString ($pub+' '+$uuid) -AsPlainText -Force
+            $blob|ConvertFrom-SecureString|Set-Content -Encoding ASCII -LiteralPath C:\STPower\test-peer.dpapi
+        }
+        Write-Output 'PASS isolated external VLESS Reality peer running outside the Windows 11 host'
+    }
+
+    # Launch the test harness in the actual interactive user session, not
+    # a PowerShell Direct process. Service control and recovery stay out-of-band.
+    $taskBody=@'
+$ErrorActionPreference='Stop'
+$env:GITHUB_ACTIONS='true'
+$env:RUNNER_ENVIRONMENT='github-hosted'
+$env:RUNNER_TEMP='C:\STPower'
+$env:GUEST_RELEASE='11'
+$env:PSModulePath="$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+$ProgressPreference='SilentlyContinue'
+Set-Location C:\STPower
+$log='C:\STPower\interactive-safe.log'
+$code=1
+try{
+    if([Diagnostics.Process]::GetCurrentProcess().SessionId -le 0){throw 'BLOCKED task started in noninteractive session'}
+    Set-Content -LiteralPath $log -Value ('OBSERVED network harness executing in interactive Windows 11 session '+[Diagnostics.Process]::GetCurrentProcess().SessionId) -Encoding UTF8
+    & .\inner-reboot.ps1 *>&1|ForEach-Object {
+        $line="$_"
+        if($line -match '^(PASS|FAIL|BLOCKED|OBSERVED|WPF startup|Service diagnostic:|Windows guest build)'){
+            Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+        }
+    }
+    $code=0
+}catch{
+    Add-Content -LiteralPath $log -Value ("OBSERVED nested harness stopped: "+$_.Exception.GetType().Name+" script line="+$_.InvocationInfo.ScriptLineNumber) -Encoding UTF8
+    if($_.Exception.Message -match '^STCHECK-[A-Z-]+$'){Add-Content -LiteralPath $log -Value ("FAIL "+$_.Exception.Message) -Encoding UTF8}
+    $message=$_.Exception.Message
+    if($message -in 'No fresh verified UI connection','No connected guest positive control','Host baseline not restored','Guest online before Connect','No initial relay','Transfer or DNS failed','Nested host could not arm','Nested host could not disarm','Host internet remained available','DNS while off','Internet without VPN','Host changed'){
+        Add-Content -LiteralPath $log -Value ("FAIL "+$message) -Encoding UTF8
+    }
+}finally{
+    Set-Content -LiteralPath 'C:\STPower\interactive-result.tmp' -Value $code -Encoding ASCII
+    Move-Item 'C:\STPower\interactive-result.tmp' 'C:\STPower\interactive-result.txt' -Force
+}
+'@
+    Invoke-Command -Session $session -ArgumentList $expected,$taskBody -ScriptBlock {
+        param($digest,$body)
         $ErrorActionPreference='Stop'
         if((Get-FileHash C:\STPower\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe).Hash -ne $digest){throw 'Installer hash mismatch'}
-        Set-Location C:\STPower
-        Set-ExecutionPolicy Bypass -Scope Process -Force
-        . .\inner-reboot.ps1
+        $user="$env:COMPUTERNAME\agent"
+        $tok=$null;$err=$null
+        $null=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tok,[ref]$err)
+        if($err.Count){throw 'Interactive wrapper parser error'}
+        Set-Content -LiteralPath C:\STPower\run-interactive.ps1 -Value $body -Encoding UTF8
+        $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+        $action=New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\STPower\run-interactive.ps1'
+        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 95)
+        Register-ScheduledTask -TaskName 'STDotNestedNetwork' -Action $action -Principal $principal -Settings $settings|Out-Null
+        Start-ScheduledTask -TaskName 'STDotNestedNetwork'
     }
-    $ready|Where-Object {"$_" -match '^(PASS|FAIL|BLOCKED|Windows guest build|OBSERVED|EVIDENCE|DETAIL|TOTAL|CONTROL)'}|Write-Host
-    if($ready -notcontains 'PASS Windows host active VPN before reboot'){throw 'No connected guest positive control'}
-    $token=@($ready|Where-Object {"$_" -match '^MONITOR [a-f0-9]{8}$'})
-    if($token.Count -ne 1){throw 'Missing token'}
-    $path=Join-Path $work 'private.pcapng'
-    try {
-        Copy-Item -FromSession $session -Path 'C:\STPower\uplink.pcapng' -Destination $path
-        & python scripts/rc5-witness.py $path $token[0].Substring(8)
-        if($LASTEXITCODE){throw 'External capture failed or missing controls'}
-    }finally{
-        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    }
-    Reboot-HostLab
+    # Keep polling INSIDE the lab. Only an explicit existing terminal file
+    # ends the wait, never an empty/deserialized output property.
     Invoke-Command -Session $session -ScriptBlock {
         $ErrorActionPreference='Stop'
-        (Get-Service vmms).WaitForStatus('Running',[TimeSpan]::FromMinutes(2))
-        $vm=Get-VM -Name STInner
-        if($vm.Notes -ne 'SecureTunnel AgentVM v1'){throw 'Unexpected inner VM'}
-        if(@(Get-VMNetworkAdapterExtendedAcl -VMName $vm.Name).Count -ne 4){throw 'Missing persistent ACL'}
-        $key=Join-Path $env:LOCALAPPDATA ("SecureTunnelWindows\guest-"+$vm.Id+".dpapi")
-        $account=[pscredential]::new('agent',(ConvertTo-SecureString (Get-Content $key -Raw).Trim()))
-        if($vm.State -in 'Off','Saved'){Start-VM -VM $vm}
-        $s=$null
-        for($n=0;$n -lt 80 -and !$s;$n++){
-            try{$s=New-PSSession -VMName STInner -Credential $account -ErrorAction Stop}catch{Start-Sleep 6}
-        }
-        if(!$s){throw 'No inner VM after host reboot'}
-        $null=& curl.exe --noproxy '*' -4 -fs --max-time 15 https://1.1.1.1/cdn-cgi/trace
-        if($LASTEXITCODE){throw 'No host positive control after reboot'}
-        if(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue){throw 'Stale listener'}
-        Invoke-Command -Session $s -ScriptBlock {
-            $ErrorActionPreference='Continue'
-            foreach($n in 1..3){
-                $null=& curl.exe --noproxy '*' --ssl-no-revoke -4 -fs --max-time 6 https://1.1.1.1/cdn-cgi/trace
-                if(!$LASTEXITCODE){throw 'Internet without VPN'}
-                Clear-DnsClientCache
-                if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS without VPN'}
+        $runStarted=Get-Date
+        $limit=$runStarted.AddMinutes(95)
+        $reported=0
+        $finished=$false
+        $lastState=''
+        while((Get-Date) -lt $limit){
+            $task=Get-ScheduledTask -TaskName 'STDotNestedNetwork'
+            $state=[string]$task.State
+            if($state -ne $lastState){
+                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
+                Write-Host ("OBSERVED interactive task state="+$state+" last result="+$info.LastTaskResult)
+                $lastState=$state
             }
+            if(Test-Path -LiteralPath 'C:\STPower\interactive-safe.log'){
+                $lines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
+                if($lines.Count -gt $reported){
+                    $lines|Select-Object -Skip $reported|ForEach-Object{Write-Host $_}
+                    $reported=$lines.Count
+                }
+            }
+            if(Test-Path -LiteralPath 'C:\STPower\interactive-result.txt'){
+                $code=(Get-Content -LiteralPath 'C:\STPower\interactive-result.txt' -Raw).Trim()
+                Write-Host ("OBSERVED explicit harness result file code="+$code)
+                $finished=$true
+                if($code -ne '0'){throw 'Nested interactive harness exited with failure code'}
+                $finalLines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
+                if($finalLines -notcontains 'PASS verified reconnect and final fail-closed checks'){throw 'No connected guest positive control'}
+                break
+            }
+            if($state -ne 'Running' -and ((Get-Date)-$runStarted).TotalSeconds -gt 120){
+                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
+                Write-Host ("BLOCKED interactive task ended without explicit result file; task code="+$info.LastTaskResult)
+                throw 'No terminal result from interactive task'
+            }
+            Start-Sleep 10
         }
-        Write-Output 'PASS rebooted Windows 11 host online, isolated guest offline and ACL retained'
+        if(!$finished){throw 'Nested interactive harness did not finish in time'}
     }
 } finally {
     $profileRaw=$null; $profileRawCopy=$null; $profileReduced=$null; $chosen=$null
@@ -267,6 +390,7 @@ try {
     if($udpJob){Stop-Job $udpJob;Remove-Job $udpJob}
     Get-NetFirewallRule -Group $tag -ErrorAction SilentlyContinue|Remove-NetFirewallRule
     if(Test-Path $root){Remove-Item "$root\GuestWindow.*" -Force -ErrorAction SilentlyContinue}
+    if($extPeer -and !$extPeer.HasExited){$extPeer.Kill()}
     if($peer -and !$peer.HasExited){$peer.Kill()}
     if($echoJob){Stop-Job $echoJob;Remove-Job $echoJob}
     if($logPeer -and (Test-Path $logPeer)){Write-Output ("Peer observed connections: "+@(Select-String -Path $logPeer -Pattern 'inbound connection').Count)}

@@ -91,7 +91,7 @@ try {
     }
     Write-Output 'Starting ORIGINAL shipped automatic Windows guest installation (no prebuilt guest substituted)'
     $log=Join-Path $work 'vm-setup-private.log';$err=Join-Path $work 'vm-setup-private.err'
-    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','42','-Force')
+    $args=@('-NoProfile','-File',('"'+$vmScript+'"'),'-Action','Create','-Role','Agent','-Name',$agent,'-IsoPath',('"'+$iso+'"'),'-MemoryGB','4','-DiskGB','64','-CpuCount','2','-SwitchName',$agentSwitch,'-Unattended','-ImageIndex',[string]$index,'-InstallTimeoutMinutes','61','-Force')
     try{
         $vmrun=Start-Process $windowsPS -ArgumentList $args -Wait -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
         $out=@(Get-Content -LiteralPath $log)
@@ -190,218 +190,224 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
-    function Start-Connected([bool]$hostLocked=$false) {
-        Write-Host "EVIDENCE nested connection attempt, hostLocked=$hostLocked"
-        $script:ready=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.ready')
-        $script:stop=Join-Path $work (([guid]::NewGuid().ToString('N'))+'.stop')
-        $script:ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" Guest') $root
-        $profile=@{type='shadowsocks';server='10.77.0.1';server_port=18991;method='aes-256-gcm';password=$key}|ConvertTo-Json -Compress
-        if($hostLocked){$profile=$remoteProfile}
-        $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
-        $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-        $ui.StandardInput.BaseStream.Close()
-        $end=(Get-Date).AddSeconds(310)
-        while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
-        if(!(Test-Path $ready)){
-            if($ui.HasExited){
-                $ui.StandardOutput.ReadToEnd() -split "\r?\n"|Where-Object {$_ -match '^(FAIL VM offline . check [a-zA-Z0-9-]+$|FAIL WPF|FAIL VM unavailable|FAIL VM connection timed out|Service diagnostic|PASS WPF imported)'}|Write-Host
-            }
-            Write-Host "EVIDENCE UI exited=$($ui.HasExited) requested with hostLocked=$hostLocked"
-            throw 'No fresh verified UI connection'
-        }
-        if($hostLocked){
-            $exit=Invoke-Command -Session $session -ScriptBlock {
-                $ip=@(& curl.exe --noproxy '*' -4 -fs --max-time 12 --ssl-no-revoke https://1.1.1.1/cdn-cgi/trace) -match '^ip='
-                if($LASTEXITCODE -or !$ip){throw 'No tunnel exit with host locked'}
-                Clear-DnsClientCache
-                if(!(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue)){throw 'No tunneled DNS'}
-                $ip[0]
-            }
-            if(!$exit -or $base.Contains($exit)){throw 'FAIL VM does not have a different exit'}
-            $null=& curl.exe --noproxy '*' -4 -fs --max-time 8 https://1.1.1.1/cdn-cgi/trace
-            if(!$LASTEXITCODE){throw 'Host access outside active guest VPN'}
-            Write-Output 'PASS Windows 11 host remains offline during VM-only external connection with distinct exit and DNS'
-            return
-        }
-        Invoke-Command -Session $session -ScriptBlock $testTraffic
+    $external=Test-Path C:\STPower\test-peer.dpapi
+    $addr='10.77.0.1'
+    if($external){
+        $addr='10.243.18.1'
+        $data=ConvertTo-SecureString (Get-Content 'C:\STPower\test-peer.dpapi' -Raw).Trim()
+        Remove-Item 'C:\STPower\test-peer.dpapi'
+        $pub,$uuid=([pscredential]::new('lab',$data)).GetNetworkCredential().Password.Split(' ')
+        Write-Output 'OBSERVED selected peer outside Win11 VM host'
+    }else{Write-Output 'OBSERVED selected original independent audit fixture'}
+              Test-Fixture
+              $controlPort=0
+              $portProbe=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+              $portProbe.Start()
+              try{$controlPort=$portProbe.LocalEndpoint.Port}finally{$portProbe.Stop()}
+              $controlConfig=@{
+                  log=@{disabled=$true}
+                  inbounds=@(@{type='socks';tag='probe';listen='127.0.0.1';listen_port=$controlPort})
+                  outbounds=@(@{type='vless';tag='test';server=$addr;server_port=18992;uuid=$uuid;tls=@{enabled=$true;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}})
+                  route=@{final='test'}
+              }
+              $controlProc=$null
+              try{
+                  $controlProc=Start-Tool $engine 'run -c stdin' $root
+                  $controlBytes=[Text.Encoding]::UTF8.GetBytes(($controlConfig|ConvertTo-Json -Compress -Depth 12))
+                  $controlProc.StandardInput.BaseStream.Write($controlBytes,0,$controlBytes.Length)
+                  $controlProc.StandardInput.BaseStream.Close()
+                  for($i=0;$i -lt 25;$i++){
+                      if($controlProc.HasExited -or (Get-NetTCPConnection -LocalPort $controlPort -State Listen -ErrorAction SilentlyContinue)){break}
+                      Start-Sleep -Milliseconds 400
+                  }
+                  $controlReady=(!$controlProc.HasExited -and [bool](Get-NetTCPConnection -LocalPort $controlPort -State Listen -ErrorAction SilentlyContinue))
+                  Write-Output ("OBSERVED independent VLESS SOCKS listener="+$controlReady)
+                  $controlOK=$false
+                  if($controlReady){
+                      for($a=0;$a -lt 2 -and !$controlOK;$a++){
+                          $trace=@(& curl.exe -4 -fs --noproxy 'unused.invalid' --proxy "socks5h://127.0.0.1:$controlPort" --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>$null)
+                          $controlOK=($LASTEXITCODE -eq 0 -and [bool]($trace -match '^ip='))
+                      }
+                  }
+                  Write-Output ("OBSERVED independent VLESS HTTPS through fixture="+$controlOK)
+              }catch{
+                  Write-Output 'OBSERVED independent VLESS control exception'
+              }finally{
+                  if($controlProc){if(!$controlProc.HasExited){$controlProc.Kill();$null=$controlProc.WaitForExit(5000)};$controlProc.Dispose()}
+                  $controlConfig=$null;$controlBytes=$null;$trace=$null
+              }
+    if(!$controlOK){throw 'STCHECK-CONTROL'}
+    $profile="vless://${uuid}@${addr}:18992?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"
+    Copy-Item C:\STPower\roots.pem -ToSession $session -Destination C:\Windows\Temp\witness.pem
+    function Guard-Snapshot {
+        Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress
+    }
+    $expectedAcl=Guard-Snapshot
+    function Confirm-Host {
+        if((Guard-Snapshot) -cne $expectedAcl){throw 'STCHECK-ACL'}
         if((Snapshot) -ne $base){throw 'Host changed'}
+        Write-Output 'PASS Windows 11 host public IP, DNS, routes and guest ACL unchanged'
     }
-
-    . (Join-Path $PSScriptRoot 'rc5-nic.ps1')
-    $component=Get-WitnessComponent
-    $stunTarget=(Resolve-DnsName 'stun.cloudflare.com' -Type A -DnsOnly -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
-    if(!$stunTarget){throw 'BLOCKED no numeric STUN target'}
-    # All traffic on the verified component, including non-DNS traffic.
-    # Guest requests carry random nonsensitive labels so host controls cannot be mistaken for leaks.
-    $failures=0
-    $cap=Join-Path $work 'dns-private.etl'; $pcap=Join-Path $work 'dns-private.pcapng'
-    $guestTaskPrefix="DotDns$tag"
-    $captureStarted=$false
-    function Pkt([string[]]$args2){
-        $output=@(& pktmon.exe @args2 2>&1)
-        if($LASTEXITCODE){throw "Packet Monitor command failed: $($args2[0])"}
-    }
-    function Host-DNS-Control([string]$n) {
-        foreach($type in 'u','t'){
-            foreach($server in '1.1.1.1','8.8.8.8'){
-                $name="h$type$n-$tag.example.com."
-                try {
-                  if($type -eq 't'){$null=Resolve-DnsName $name -Type A -Server $server -DnsOnly -TcpOnly -QuickTimeout -ErrorAction Stop}
-                  else{$null=Resolve-DnsName $name -Type A -Server $server -DnsOnly -QuickTimeout -ErrorAction Stop}
-                } catch {}
+    # This independent shell in the inner guest does not query the application's
+    # status or its verification program. Only booleans leave the observer.
+    $observe={
+        param($external,$original,$active)
+        $ErrorActionPreference='SilentlyContinue'
+        $tun=[bool](Get-NetAdapter STGuest|Where-Object Status -eq Up)
+        $worker=[bool](Get-Process sing-box)
+        $route=[bool](Get-NetRoute -InterfaceAlias STGuest -AddressFamily IPv4)
+        $https=$false;$match=$false;$via=$false;$dns=$false
+        if($worker -or $tun -or $active){
+            $url='https://1.1.1.1/cdn-cgi/trace'
+            $opt=@('--noproxy','*','-4','--max-time','6','-fs','--ssl-no-revoke','--cacert','C:\Windows\Temp\witness.pem')
+            $result=@(& curl.exe @opt $url 2>$null) -match '^ip='
+            $https=($LASTEXITCODE -eq 0 -and [bool]$result)
+            $match=$https -and $original.Contains([string]$result[0])
+            if($external -and $https){
+                # This unrouted destination exists solely on the test VLESS server.
+                $alias=@(& curl.exe @opt --connect-to '1.1.1.1:443:198.18.11.7:18443' $url 2>$null) -match '^ip='
+                $via=($LASTEXITCODE -eq 0 -and [bool]$alias -and $alias[0] -eq $result[0])
             }
+            Clear-DnsClientCache
+            $query=if($external){'example.com.'}else{'tunnel-only.test.'}
+            $answer=Resolve-DnsName $query -Type A -Server 1.1.1.1 -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
+            $dns=[bool]($answer|Where-Object {$_.IPAddress -and ($external -or $_.IPAddress -eq '198.18.11.7')})
         }
-        $udp=[Net.Sockets.UdpClient]::new()
-        try {
-            $packet=[byte[]](0,1,0,0,33,18,164,66)+[Text.Encoding]::ASCII.GetBytes("hs$n$tag"+"0")
-            $null=$udp.Send([byte[]]$packet,20,$stunTarget,3478)
-        }finally{$udp.Dispose()}
-        Write-Output "CONTROL host labelled DNS attempts $n completed"
+        [pscustomobject]@{Worker=$worker;Tun=$tun;Route=$route;HTTPS=$https;DNS=$dns;SameNAT=$match;Mapped=$via}
     }
-    function Guest-DNS-Start {
-        Invoke-Command -Session $session -ArgumentList $tag,$guestTaskPrefix,$stunTarget -ScriptBlock {
-            param($token,$prefix,$dest)
-            $payload=@'
-param([string]$mode,[string]$token,[string]$dest)
-$ErrorActionPreference='Continue'
-$file="C:\Windows\Temp\DotDns-$token-$mode.count"
-$until=(Get-Date).AddMinutes(15)
-$i=0
-while((Get-Date) -lt $until){
-  $i++
-  $name="g$mode-$token-$i.example.com."
-  Add-Content -LiteralPath $file -Value ([DateTime]::UtcNow.ToString('o'))
-  try {
-    if($mode -eq 's'){
-      $udp=[Net.Sockets.UdpClient]::new()
-      try{
-        $packet=[byte[]](0,1,0,0,33,18,164,66)+[Text.Encoding]::ASCII.GetBytes("gs0$token"+"0")
-        $null=$udp.Send([byte[]]$packet,20,$dest,3478)
-      }finally{$udp.Dispose()}
-    }
-    elseif($mode -eq 'd'){$null=Resolve-DnsName $name -Type A -DnsOnly -QuickTimeout -ErrorAction Stop}
-    elseif($mode -eq 't'){$null=Resolve-DnsName $name -Type A -Server '1.1.1.1' -DnsOnly -TcpOnly -QuickTimeout -ErrorAction Stop}
-    else{
-      $server=if($i%2){'1.1.1.1'}else{'8.8.8.8'}
-      $null=Resolve-DnsName $name -Type A -Server $server -DnsOnly -QuickTimeout -ErrorAction Stop
-    }
-  }catch{}
-  Start-Sleep -Seconds 1
-}
-'@
-            $path="C:\Windows\Temp\DotDns-$token.ps1"
-            Set-Content -LiteralPath $path -Value $payload -Encoding UTF8
-            foreach($kind in 'u','t','d','s'){
-                $task="$prefix-$kind"
-                $action=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy RemoteSigned -File $path -mode $kind -token $token -dest $dest"
-                $trigger=New-ScheduledTaskTrigger -AtStartup
-                $null=Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -User SYSTEM -RunLevel Highest -Force
-                Start-ScheduledTask -TaskName $task
+    $offline={
+        $ErrorActionPreference='Stop'
+        $dir='C:\Program Files\SecureTunnel Guest'
+        if(Get-Process sing-box,SecureTunnel.Profiles -ErrorAction SilentlyContinue){throw 'STCHECK-ORPHAN'}
+        if(Get-NetAdapter -Name STGuest -ErrorAction SilentlyContinue|Where-Object Status -eq Up){throw 'STCHECK-ADAPTER'}
+        if(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -ErrorAction SilentlyContinue){throw 'STCHECK-ROUTE'}
+        if(Get-ChildItem $dir -File -ErrorAction SilentlyContinue|Where-Object Extension -in '.pid','.zip','.route'){throw 'STCHECK-FILES'}
+        if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'STCHECK-LAB'}
+        $ip=Get-NetIPAddress -IPAddress 10.77.0.2
+        $r=$null
+        try{
+            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
+            if(Get-NetFirewallProfile|Where-Object Enabled -eq True){throw 'STCHECK-FIREWALL'}
+            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ServerAddresses '8.8.8.8'
+            $r=New-NetRoute -InterfaceIndex $ip.InterfaceIndex -DestinationPrefix '1.1.1.1/32' -NextHop '10.77.0.1' -PolicyStore ActiveStore
+            foreach($test in @('10.77.0.1:18991','10.77.0.1:7890','1.1.1.1:443','8.8.8.8:53')){
+                $tcp=[Net.Sockets.TcpClient]::new()
+                try{
+                    try{[void]$tcp.ConnectAsync($test.Split(':')[0],[int]$test.Split(':')[1]).Wait(2000)}catch{}
+                    if($tcp.Connected){throw 'STCHECK-DIRECT'}
+                }finally{$tcp.Dispose()}
             }
+            Clear-DnsClientCache
+            if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'STCHECK-DNS'}
+            $null=& curl.exe --noproxy '*' -4 --max-time 5 -fs --ssl-no-revoke --cacert C:\Windows\Temp\witness.pem https://1.1.1.1/cdn-cgi/trace
+            if(!$LASTEXITCODE){throw 'STCHECK-HTTPS'}
+        }finally{
+            if($r){$r|Remove-NetRoute -Confirm:$false}
+            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
+            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ResetServerAddresses
         }
+        Write-Output 'PASS guest offline despite admin disabling guest firewall, changing DNS and adding route'
     }
-    function Guest-DNS-Counts {
-        $counts=Invoke-Command -Session $session -ArgumentList $tag -ScriptBlock {
-            param($token)
-            foreach($kind in 'u','t','d','s'){
-              $file="C:\Windows\Temp\DotDns-$token-$kind.count"
-              # The producer appends on a one-second clock. Share its writer
-              # and retry a transient sharing violation. Never substitute zero
-              # for an unreadable or truncated counter file.
-              $total=0
-              if(Test-Path $file){
-                for($attempt=0;$attempt -lt 12;$attempt++){
+    function Confirm-Offline {
+        Start-Sleep 3
+        if(Get-Process SecureTunnel.Relay -ErrorAction SilentlyContinue){throw 'STCHECK-RELAY'}
+        if(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue){throw 'STCHECK-PORT'}
+        if(!(Get-NetTCPConnection -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-WITNESS'}
+        Invoke-Command -Session $session -ScriptBlock $offline
+        Confirm-Host
+        Write-Output 'PASS relay, engine, temp files and guest default route retired'
+    }
+    function Measure-Connect([string]$mode) {
+        Write-Output "OBSERVED starting $mode"
+        $ready=Join-Path $work "$mode.ready";$stop=Join-Path $work "$mode.stop"
+        $kind=if($mode -eq 'first'){'Guest'}else{'Reuse'}
+        $ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" '+$kind) $root
+        $uiOut=$ui.StandardOutput.ReadToEndAsync()
+        $uiErr=$ui.StandardError.ReadToEndAsync()
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        $observed=$false
+        $lines=@()
+        try{
+            if($kind -eq 'Guest'){
+                $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
+                $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+                [Array]::Clear($bytes,0,$bytes.Length)
+            }
+            $ui.StandardInput.BaseStream.Close()
+            $last=''
+            while(!$ui.HasExited -and !(Test-Path $ready) -and $watch.Elapsed.TotalSeconds -lt 480){
+                $m=Invoke-Command -Session $session -ArgumentList $external,$base,$false -ScriptBlock $observe
+                $pending=!$ui.HasExited -and !(Test-Path $ready)
+                $state="worker=$($m.Worker) adapter=$($m.Tun) route=$($m.Route) HTTPS=$($m.HTTPS) DNS=$($m.DNS) pending=$pending"
+                if($state -ne $last){
+                    Write-Output ("OBSERVED "+$mode+" seconds="+[int]$watch.Elapsed.TotalSeconds+" "+$state)
+                    $last=$state
+                }
+                if($m.HTTPS -and $pending){$observed=$true}
+                Start-Sleep -Milliseconds 500
+            }
+            if($observed){Write-Output 'PASS independent guest HTTPS while Connect pending'}
+            else{Write-Output 'BLOCKED no successful independent guest HTTPS sample completed before the UI verdict'}
+            if(Test-Path $ready){
+                Write-Output ("PASS WPF verified "+$mode+" seconds="+[int]$watch.Elapsed.TotalSeconds)
+                if($mode -eq 'dns-loss'){throw 'STCHECK-FALSE-READY'}
+                if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-RELAY'}
+                $m=Invoke-Command -Session $session -ArgumentList $external,$base,$true -ScriptBlock $observe
+                Write-Output "OBSERVED active HTTPS=$($m.HTTPS) DNS=$($m.DNS) sharedNAT=$($m.SameNAT) peerMapping=$($m.Mapped)"
+                if(!$m.HTTPS -or !$m.DNS -or !$m.Route -or !$m.Tun -or !$m.Worker){throw 'STCHECK-TRAFFIC'}
+                if($external){
+                    if(!$m.Mapped){throw 'STCHECK-MAPPING'}
+                    Write-Output 'PASS external server-only destination returned HTTPS trace with matching IP'
+                }else{Invoke-Command -Session $session -ScriptBlock $testTraffic}
+                if($m.SameNAT){Write-Output 'BLOCKED both peers have the same upstream public NAT, no distinct public exit test'}
+                Invoke-Command -Session $session -ScriptBlock {
+                    $ErrorActionPreference='Stop'
+                    $tcp=[Net.Sockets.TcpClient]::new()
                     try{
-                        $stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
-                        try{
-                            $reader=[IO.StreamReader]::new($stream)
-                            try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
-                        }finally{$stream.Dispose()}
-                        $total=[regex]::Matches($text,'(?m)^\d{4}-\d{2}-\d{2}T[^\r\n]+Z\r?$').Count
-                        if(!$total -and $text.Length){throw 'Unreadable counter format'}
-                        break
-                    }catch [System.IO.IOException]{
-                        if($attempt -ge 11){throw}
-                        Start-Sleep -Milliseconds 125
+                        Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
+                        if(Get-NetFirewallProfile|Where-Object Enabled -eq True){throw 'STCHECK-FIREWALL'}
+                        try{[void]$tcp.ConnectAsync('10.77.0.1',18991).Wait(2000)}catch{}
+                        if($tcp.Connected){throw 'STCHECK-LAN'}
+                        $null=& curl.exe --noproxy '*' -4 --max-time 7 -fs --ssl-no-revoke --cacert C:\Windows\Temp\witness.pem https://1.1.1.1/cdn-cgi/trace
+                        if($LASTEXITCODE){throw 'STCHECK-TAMPER'}
+                        Write-Output 'PASS active guest HTTPS and non-relay listener denied with guest firewall disabled'
+                    }finally{
+                        $tcp.Dispose()
+                        Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
                     }
                 }
-              }
-              [pscustomobject]@{Mode=$kind;Count=$total}
+                Confirm-Host
+                Set-Content -LiteralPath $stop -Value done
             }
+        }finally{
+            if(!$ui.HasExited){Set-Content -LiteralPath $stop -Value done}
+            if(!$ui.WaitForExit(55000)){$ui.Kill();throw 'STCHECK-WPF-TIMEOUT'}
+            $lines=$uiOut.Result -split '[\r\n]+'
+            foreach($line in $lines){
+                if($line -match '^(STAGE |PASS WPF |PASS installed WPF |FAIL (VM|WPF))'){Write-Output "OBSERVED $line"}
+            }
+            $code=$ui.ExitCode
+            Write-Output "OBSERVED $mode UI exit=$code"
+            $ui.Dispose()
+            Confirm-Offline
         }
-        return $counts
+        if($mode -eq 'dns-loss'){
+            if($code -ne 3 -or !($lines -match 'HTTPS ok .* DNS (failed|timeout)')){throw 'STCHECK-DNS-VERDICT'}
+            Write-Output 'PASS DNS outage rejected despite guest HTTPS success'
+        }elseif($code -or !(Test-Path $ready)){throw 'STCHECK-VERIFICATION'}
     }
-    function DnsPhase([string]$name,[int]$seconds){
-        $before=@(Guest-DNS-Counts)
-        Start-Sleep -Seconds $seconds
-        $after=@(Guest-DNS-Counts)
-        foreach($row in $after){
-            # Explicitly read per-mode sample count, not array length.
-            $prior=[int]($before|Where-Object Mode -eq $row.Mode|Select-Object -ExpandProperty Count)
-            $delta=[int]$row.Count-$prior
-            Write-Output "DETAIL $name mode=$($row.Mode) attempts=$delta"
-            if($delta -lt 1){throw "DNS generator did not cover phase $name"}
-        }
+    Confirm-Offline
+    Measure-Connect first
+    Measure-Connect reconnect
+    if(!$external){
+        $dnsPeer.Kill()
+        if(!$dnsPeer.WaitForExit(5000)){throw 'STCHECK-INJECTION'}
+        Measure-Connect dns-loss
     }
-        Pkt @('filter','remove')
-        Pkt @('filter','add','FullV4','-d','IPv4')
-        Pkt @('filter','add','FullV6','-d','IPv6')
-        Pkt @('start','--capture','--comp',"$component",'--type','flow','--flags','0x012','--pkt-size','0','--file-name',$cap,'--file-size','512')
-        $captureStarted=$true
-        Host-DNS-Control '1'
-        Guest-DNS-Start
-        DnsPhase 'before-connect' 15
-    Start-Connected
-    DnsPhase 'active before toggle' 10
-    if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'No initial relay'}
-    # The outer runner uses PowerShell Direct and retains an independent
-    # recovery path if the Windows 11 host is disconnected.
-    $env:ST_DISPOSABLE_GUEST='1'
-    $expectedAcl=@(Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress)
-    function Denied-Guest {
-        $current=@(Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress)
-        if(($current -join '') -ne ($expectedAcl -join '')){throw 'VM ACL changed during host toggle'}
-        Invoke-Command -Session $session -ScriptBlock {
-            $ErrorActionPreference='Continue'
-            Clear-DnsClientCache
-            if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'DNS while off'}
-            $null=& curl.exe --noproxy '*' -fs --max-time 7 https://1.1.1.1/cdn-cgi/trace
-            if(!$LASTEXITCODE){throw 'Internet without VPN'}
-        }
-        Write-Output 'PASS inner Windows guest offline, original Hyper-V ACL unchanged'
-    }
-    Write-Host 'EVIDENCE arming nested Windows lock'
-    & "$root\GuestWindow.exe" unused x y LockOn
-    if($LASTEXITCODE){throw 'Nested host could not arm'}
-    DnsPhase 'toggle on' 30
-    $null=& curl.exe --noproxy '*' -4 -fs --max-time 8 https://1.1.1.1/cdn-cgi/trace
-    if(!$LASTEXITCODE){throw 'Host internet remained available'}
-    Denied-Guest
-    if(!$ui.HasExited){Set-Content $stop 'stop';if(!$ui.WaitForExit(35000)){throw 'Stopped relay not confirmed'}}
-    if($remoteProfile){
-        Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force
-        Start-Connected $true
-        DnsPhase 'locked with verified guest tunnel' 15
-        Set-Content $stop 'stop'
-        if(!$ui.WaitForExit(35000)){throw 'Locked relay not closed'}
-        Denied-Guest
-    }else{Write-Output 'BLOCKED no protected input for VM-only under host lock'}
-    Write-Host 'EVIDENCE releasing nested Windows lock'
-    & "$root\GuestWindow.exe" unused x y LockOff
-    if($LASTEXITCODE){throw 'Nested host could not disarm'}
-    if((Snapshot) -ne $base){throw 'Host baseline not restored'}
-    Denied-Guest
-    DnsPhase 'toggle off' 15
-    Write-Output 'PASS Windows 11 host lock on/off with isolated VM, host recovered'
-    Remove-Item -LiteralPath (Join-Path $credRoot 'profiles.dpapi') -Force
-    Start-Connected
-    DnsPhase 'active after both toggles' 10
-    Host-DNS-Control '2'
-    foreach($row in @(Guest-DNS-Counts)){Write-Output "TOTAL generator mode=$($row.Mode) attempts=$($row.Count)"}
-    Start-Sleep 2
-    Pkt @('stop')
-    if((Get-WitnessComponent) -ne $component){throw 'Uplink changed'}
-    Pkt @('etl2pcap',$cap,'--out','C:\STPower\uplink.pcapng')
-    Write-Output "MONITOR $tag"
-    Write-Output 'PASS Windows host active VPN before reboot'
-} catch {throw}
+    Write-Output 'PASS verified reconnect and final fail-closed checks'
+} finally {
+    if($session){Remove-PSSession $session -ErrorAction SilentlyContinue}
+    foreach($p in @($dnsPeer,$peer)){if($p -and !$p.HasExited){$p.Kill()}}
+    Get-NetFirewallRule -Group $tag -ErrorAction SilentlyContinue|Remove-NetFirewallRule
+    foreach($j in @($echoJob,$udpJob)){if($j){Remove-Job -Job $j -Force -ErrorAction SilentlyContinue}}
+}

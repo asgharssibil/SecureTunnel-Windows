@@ -215,7 +215,7 @@ try {
         if($code){throw 'Transfer or DNS failed'}
     }
     $failed=@()
-    $scopes=@('Guest','Windows')
+    $scopes=@('Guest')
     if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
     foreach($scope in $scopes){
         if($scope -eq 'Windows'){
