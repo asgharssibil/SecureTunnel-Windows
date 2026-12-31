@@ -1,0 +1,51 @@
+name: RC5.1 diagnose guest cleanup with redacted phase IDs only
+on:
+  push:
+    branches: [codex/rc5-verify-connect-1231]
+    paths: [.github/workflows/vm-connect-investigate.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      GUEST_RELEASE: '11'
+      WINDOWS_ONLY: '0'
+      ST_LAB_MODE: diagnostic
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52954761452
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-test-peer
+          path: dot-setup
+          github-token: ${{ github.token }}
+          run-id: 52954761452
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Exercise pinned installer and record only sanitized measurements
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference = 'SilentlyContinue'
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $setup.FullName).Hash -ne '039afdcfb1616febc9b4c16cf598f2cac87f5f63976c41630f2cb6006bd7d3e4'){throw 'Unexpected installer'}
+          Write-Host ("PASS exact installer "+(Get-FileHash $setup.FullName).Hash)
+          foreach($script in Get-ChildItem scripts -Filter *.ps1){
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
+          }
+          ./scripts/guest-e2e.ps1

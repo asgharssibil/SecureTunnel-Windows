@@ -39,6 +39,54 @@ try {
     $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
     if($p.ExitCode -ne 0){throw 'Original preview installer failed'}
 
+    if($env:ST_LAB_MODE -eq 'diagnostic'){
+        $engine=Join-Path $root 'sing-box.exe'
+        [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+        $pair=& $engine generate reality-keypair
+        $priv=($pair -match 'PrivateKey:') -replace '^.*PrivateKey:\s*',''
+        $pub=($pair -match 'PublicKey:') -replace '^.*PublicKey:\s*',''
+        $priv=("$priv").Trim();$pub=("$pub").Trim()
+        $uuid=[guid]::NewGuid().ToString()
+        if($priv.Length -ne 43 -or $pub.Length -ne 43){throw 'Ephemeral keys unavailable'}
+        $dns='1.1.1.1'
+        $public=[bool](Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -TcpOnly -Server $dns -ErrorAction SilentlyContinue|Where-Object IPAddress)
+        if(!$public){
+            $dns='168.63.129.16'
+            if(!(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -TcpOnly -Server $dns -ErrorAction SilentlyContinue|Where-Object IPAddress)){throw 'BLOCKED no independent DNS control'}
+            Write-Output 'BLOCKED public TCP DNS control failed, lab peer uses platform DNS'
+        }else{Write-Output 'PASS public TCP DNS positive control on separate server'}
+        $cfg=@{
+            log=@{disabled=$true}
+            inbounds=@(@{type='vless';tag='vl';listen='127.0.0.1';listen_port=19914;users=@(@{uuid=$uuid});tls=@{enabled=$true;server_name='cloudflare-dns.com';reality=@{enabled=$true;handshake=@{server='1.1.1.1';server_port=443};private_key=$priv;short_id=@('aabbccdd')}}})
+            outbounds=@(@{type='direct';tag='direct'})
+            route=@{rules=@(
+                @{ip_cidr=@('1.1.1.1/32');port=53;network='tcp';action='route';outbound='direct';override_address=$dns},
+                @{ip_cidr=@('1.1.1.1/32');port=443;network='tcp';action='route';outbound='direct'},
+                @{ip_cidr=@('198.18.11.7/32');port=18443;network='tcp';action='route';outbound='direct';override_address='1.1.1.1';override_port=443},
+                @{action='reject'}
+            )}
+        }
+        if($public){$cfg.route.rules[0].Remove('override_address')}
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=$engine;$info.WorkingDirectory=$root;$info.Arguments='run -c stdin'
+        $info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardError=$true
+        $extPeer=[Diagnostics.Process]::Start($info)
+        $errTask=$extPeer.StandardError.ReadToEndAsync()
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($cfg|ConvertTo-Json -Compress -Depth 14))
+        $extPeer.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+        $extPeer.StandardInput.BaseStream.Close()
+        [Array]::Clear($bytes,0,$bytes.Length)
+        $cfg=$null;$priv=$null;$pair=$null
+        Start-Sleep 2
+        if($extPeer.HasExited){
+            foreach($reason in 'decode','invalid character','unknown field','bind','handshake','listen','tls','unmarshal','permission','routing'){
+                if($errTask.Result -match $reason){Write-Output "OBSERVED isolated server error class $reason"}
+            }
+            throw 'Ephemeral server failed'
+        }
+        $extPeer.Kill()
+        Write-Output 'PASS independent peer startup preflight on loopback'
+    }
     $harness=Join-Path $work 'harness'
     & dotnet publish scripts/guest-window -c Release -r win-x64 --self-contained true "-p:Installed=$root" -o $harness
     if($LASTEXITCODE){throw 'Harness build error'}
@@ -214,7 +262,36 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
-    if($env:ST_LAB_MODE -eq 'stall'){
+    if($env:ST_LAB_MODE -eq 'diagnostic'){
+    # This job is strictly a diagnostic. Its instrumented controller is not
+    # installation qualification. Only fixed labels and numeric positions leave it.
+    $diag=Join-Path $env:TEMP 'st-diag.txt'
+    Remove-Item $diag -Force -ErrorAction SilentlyContinue
+    $control=Join-Path $root 'tools\vm-isolation\Connect-Guest.ps1'
+    $src=Get-Content -Raw -LiteralPath $control
+    $insert=@'
+        try{
+            $result=$op.EndInvoke($pending)
+        }catch{
+            $why=$op.InvocationStateInfo.Reason
+            $record=$why.ErrorRecord
+            $category=$record.CategoryInfo.Category
+            $n=[int]$record.InvocationInfo.ScriptLineNumber
+            $kind=$why.GetType().Name
+            if($kind -notmatch '^[A-Za-z]+Exception$'){$kind='Other'}
+            $msg="OBSERVED phase=$phase class=$kind line=$n category=$category"
+            foreach($label in @('session','paused','not running','argument','parameter','binding','process','not found','runspace','null','available','remote','busy','disconnected','network','PSSession','not in a valid state','cannot be started','not recognized','engine exited','stopped','broken')){
+                if($why.Message -match $label){$msg+=" "+$label}
+            }
+            Add-Content -Path (Join-Path $env:TEMP 'st-diag.txt') -Value $msg -Encoding ASCII
+            throw
+        }
+'@
+    $src=$src.Replace('        $result=$op.EndInvoke($pending)',$insert)
+    Set-Content -LiteralPath $control -Value $src -Encoding ASCII
+    Write-Output 'OBSERVED instrumented diagnostic run only'
+    }
+    if($env:ST_LAB_MODE -in 'stall','diagnostic'){
     function Guard-Snapshot {
         Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress
     }
@@ -270,6 +347,7 @@ try {
     Copy-Item .\cmd\stprofiles\trace-roots.pem -ToSession $session -Destination C:\Windows\Temp\witness.pem
     $ownedId=(Get-VM -Name $agent).Id
     $modes='Stall','Cancel','Reuse'
+    if($env:ST_LAB_MODE -eq 'diagnostic'){$modes='Guest','Stall'}
     foreach($kind in $modes){
         $ready=Join-Path $work "$kind.ready"
         $stop=Join-Path $work "$kind.stop"
@@ -277,7 +355,7 @@ try {
         $ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" '+$kind) $root
         $reader=$ui.StandardOutput.ReadToEndAsync()
         $errors=$ui.StandardError.ReadToEndAsync()
-        if($kind -eq 'Stall'){
+        if($kind -eq 'Guest' -or ($kind -eq 'Stall' -and $env:ST_LAB_MODE -ne 'diagnostic')){
             $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
             $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
             [Array]::Clear($bytes,0,$bytes.Length)
@@ -305,7 +383,7 @@ try {
             Start-Sleep -Milliseconds 75
         }
         if(Test-Path $ready){
-            if($kind -ne 'Reuse'){throw 'Unexpected verified UI after interruption'}
+            if($kind -notin 'Reuse','Guest'){throw 'Unexpected verified UI after interruption'}
             Invoke-Command -Session $session -ScriptBlock $testTraffic
             Confirm-Host
             Set-Content -LiteralPath $stop -Value done
@@ -316,6 +394,19 @@ try {
             if($line -match '^(STAGE |PASS WPF |PASS installed WPF |FAIL (VM|WPF)|CLEANUP )'){Write-Output "OBSERVED $line"}
         }
         Write-Output ("OBSERVED "+$kind+" UI code="+$ui.ExitCode)
+        if($env:ST_LAB_MODE -eq 'diagnostic'){
+            if(Test-Path $diag){Get-Content -LiteralPath $diag|Where-Object {$_ -match '^OBSERVED phase=[a-z-]+ class=[a-z]+ line=[0-9]+ category=[a-z]+[A-Za-z ]*$'}|Write-Output}
+            Start-Sleep 2
+            Invoke-Command -Session $session -ScriptBlock {
+                $d='C:\Program Files\SecureTunnel Guest'
+                $w=[bool](Get-Process sing-box -ErrorAction SilentlyContinue)
+                $p=[bool](Get-Process SecureTunnel.Profiles -ErrorAction SilentlyContinue)
+                $r=[bool](Get-NetRoute -NextHop '10.77.0.1' -ErrorAction SilentlyContinue)
+                $a=[bool](Get-NetAdapter STGuest -ErrorAction SilentlyContinue|Where-Object Status -eq Up)
+                $o=@(Get-ChildItem $d -Filter '*.pid' -ErrorAction SilentlyContinue)
+                Write-Output "OBSERVED worker=$w probe=$p route=$r adapter=$a markers=$($o.Count)"
+            }
+        }
         if($session.State -ne 'Opened' -or $session.Availability -ne 'Available'){Open-Guest}
         Confirm-Offline
         if($kind -eq 'Stall'){

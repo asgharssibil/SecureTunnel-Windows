@@ -241,6 +241,7 @@ try {
     # lab's Win11 address over this private switch, with fixed test targets.
     if($env:ST_LAB_MODE -eq 'independent'){
         $engine=Join-Path $root 'sing-box.exe'
+        [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
         $pair=& $engine generate reality-keypair
         $priv=($pair -match 'PrivateKey:') -replace '^.*PrivateKey:\s*',''
         $pub=($pair -match 'PublicKey:') -replace '^.*PublicKey:\s*',''
@@ -265,18 +266,24 @@ try {
                 @{action='reject'}
             )}
         }
+        if($public){$cfg.route.rules[0].Remove('override_address')}
         $info=[Diagnostics.ProcessStartInfo]::new()
         $info.FileName=$engine;$info.WorkingDirectory=$root;$info.Arguments='run -c stdin'
         $info.UseShellExecute=$false;$info.RedirectStandardInput=$true;$info.RedirectStandardError=$true
         $extPeer=[Diagnostics.Process]::Start($info)
-        $null=$extPeer.StandardError.ReadToEndAsync()
+        $errTask=$extPeer.StandardError.ReadToEndAsync()
         $bytes=[Text.Encoding]::UTF8.GetBytes(($cfg|ConvertTo-Json -Compress -Depth 14))
         $extPeer.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
         $extPeer.StandardInput.BaseStream.Close()
         [Array]::Clear($bytes,0,$bytes.Length)
         $cfg=$null;$priv=$null;$pair=$null
         Start-Sleep 2
-        if($extPeer.HasExited){throw 'Ephemeral server failed'}
+        if($extPeer.HasExited){
+            foreach($reason in 'decode','invalid character','unknown field','bind','handshake','listen','tls','unmarshal','permission','routing'){
+                if($errTask.Result -match $reason){Write-Output "OBSERVED isolated server error class $reason"}
+            }
+            throw 'Ephemeral server failed'
+        }
         New-NetFirewallRule -DisplayName 'Private VLESS witness' -Group $tag -Direction Inbound -Action Allow -Protocol TCP -Program $engine -LocalAddress 10.243.18.1 -RemoteAddress 10.243.18.2 -LocalPort 18992|Out-Null
         Invoke-Command -Session $session -ArgumentList $pub,$uuid -ScriptBlock {
             param($pub,$uuid)

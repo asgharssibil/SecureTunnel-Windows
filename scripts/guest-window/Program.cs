@@ -68,7 +68,7 @@ class Program {
     var profiles=Find<ComboBox>("ConnectionProfile");
     var old=profiles.Items.Cast<ProfileItem>().Select(p=>p.Id).ToHashSet();
     ProfileItem added;
-    if(args[3] is "Reuse" or "Cancel"){
+    if(args[3] is "Reuse" or "Cancel" || (args[3]=="Stall" && server.Length==0)){
      added=profiles.Items.Cast<ProfileItem>().Single(p=>p.Protocol=="vless");
     }else{
     _=w.Dispatcher.BeginInvoke(new Action(()=>{
