@@ -8,198 +8,213 @@ param(
 $ErrorActionPreference='Stop'
 $root=Split-Path (Split-Path $PSScriptRoot)
 $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$Channel,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
-$session=$null;$gateway=$null;$writer=$null;$phase='pipe';$nic=$null
-# Only read host routes. Changes invalidate the relay, never create a route
-# or an allow rule. The VM adapter ACL remains installed even after exit.
-function Read-Uplinks {
-    $paths=@(Get-NetRoute -PolicyStore ActiveStore -ErrorAction Stop |
-        Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','::/0' } |
-        ForEach-Object { "$($_.InterfaceIndex)|$($_.NextHop)|$($_.RouteMetric)|$($_.InterfaceMetric)" } | Sort-Object)
-    if(!$paths.Count){throw 'No default network'}
-    return ($paths -join ',')
+$owner=[guid]::NewGuid().ToString('N')
+$dir='C:\Program Files\SecureTunnel Guest'
+$shared=[hashtable]::Synchronized(@{
+    Name=$VMName;Root=$root;Owner=$owner;Dir=$dir
+    Operations=(Join-Path $PSScriptRoot 'Guest-Operations.ps1')
+    Archive=(Join-Path ([IO.Path]::GetTempPath()) ($owner+'.zip'))
+    RemoteZip=($dir+'\'+$owner+'.zip')
+    Error='failed';Dirty=$false;Uploading=$false
+})
+$gateway=$null;$writer=$null;$space=$null;$cancel=$null
+$phase='pipe';$monitor=$false;$retiring=$false;$failed=$false
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$deadline=0
+$gatewayErrors=@{
+    10='pipe';11='vault';12='profile';13='bootstrap';14='resolve';15='config';16='random'
+    17='listener';18='policy';19='binary';20='engine';21='engine';22='pipe';23='engine'
+    24='health';25='timeout';26='busy';27='wfp';28='wfp';29='interface';30='lease'
+    31='certificate';32='transport';33='http';34='body';35='exit'
 }
-function Test-Guard([switch]$Upgrade) {
-    if((Read-Uplinks) -ne $script:uplinks){$script:phase='host-network';throw 'Network changed'}
-    $net=Join-Path $PSScriptRoot 'Manage-AgentNetwork.ps1'
-    $opt=@()
-    if($Upgrade){$opt+='-UpgradeRelay'}
-    $null=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $net -Action Verify -VMName $VMName -SwitchName AgentLAN @opt
-    if($LASTEXITCODE -ne 0){throw 'Network preflight'}
-    if((Get-VMSwitch AgentLAN).Notes -ne 'SecureTunnel isolated LAN v1'){throw 'Unmanaged switch'}
-    if(@(Get-VMNetworkAdapter -All | Where-Object {$_.SwitchName -eq 'AgentLAN' -and !$_.IsManagementOs}).Count -ne 1){throw 'Not a dedicated switch'}
-    if((Get-Service SecureTunnelWindows).Status -ne 'Running'){throw 'Service offline'}
+function Set-GatewayFailure {
+    $script:phase='gateway'
+    $shared.Error='engine'
+    if($gateway.HasExited -and $gatewayErrors.ContainsKey($gateway.ExitCode)){$shared.Error=$gatewayErrors[$gateway.ExitCode]}
 }
-try {
-    $pipe.Connect(8000)
-    $writer=[IO.StreamWriter]::new($pipe,[Text.UTF8Encoding]::new($false));$writer.AutoFlush=$true
-    $reader=[IO.StreamReader]::new($pipe)
-    $cancel=$reader.ReadLineAsync()
-    $phase='Hyper-V'
-    $script:uplinks=Read-Uplinks
-    $vm=Get-VM -Name $VMName
-    if($vm.Notes -ne 'SecureTunnel AgentVM v1' -or $vm.State -ne 'Running'){throw 'Unsupported VM'}
-    $nic=Get-VMNetworkAdapter -VM $vm
-    if(@($nic).Count -ne 1){throw 'Unexpected adapter count'}
-    if($nic.SwitchName -ne "AgentLAN"){throw "Wrong switch"}
-    Test-Guard -Upgrade
-    $phase='guest-sign-in'
-    $credPath=Join-Path $env:LOCALAPPDATA ("SecureTunnelWindows\guest-"+$vm.Id+".dpapi")
-    if(!(Test-Path -LiteralPath $credPath)){throw 'Automatic setup required'}
-    $secure=ConvertTo-SecureString (Get-Content $credPath -Raw).Trim()
-    $cred=[pscredential]::new('agent',$secure)
-    $session=New-PSSession -VMId $vm.Id -Credential $cred
-    $phase='engine-copy'
-    $dir='C:\Program Files\SecureTunnel Guest'
-    Invoke-Command -Session $session -ArgumentList $dir -ScriptBlock {
-        param($dir)
-        $ErrorActionPreference='Stop'
-        $null=New-Item -ItemType Directory -Force -Path $dir
-        if((Get-Item $dir).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected directory'}
-        if(Get-Process sing-box -ErrorAction SilentlyContinue){throw 'A guest engine is already running'}
-    } | Out-Null
-    foreach($name in 'sing-box.exe','wintun.dll','SecureTunnel.Profiles.exe'){
-        $src=Join-Path $root $name
-        $dest="$dir\$name"
-        Copy-Item -LiteralPath $src -Destination $dest -ToSession $session -Force
-        $hash=Invoke-Command -Session $session -ArgumentList $dest -ScriptBlock {param($path) (Get-FileHash -LiteralPath $path).Hash}
-        if($hash -ne (Get-FileHash $src).Hash){throw 'Transfer error'}
+function Assert-Live {
+    if(!$retiring){
+        if($cancel.IsCompleted){$shared.Error='cancelled';throw 'Cancelled'}
+        if($gateway -and $gateway.HasExited){Set-GatewayFailure;throw 'Gateway stopped'}
     }
-    $phase='VPN-check'
+    if($clock.ElapsedMilliseconds -ge $deadline){$shared.Error='timeout';throw 'Stage timeout'}
+}
+function Start-Stage([string]$Name,[int]$Seconds){
+    $script:phase=$Name
+    $shared.Error='failed'
+    $script:deadline=$clock.ElapsedMilliseconds+1000*$Seconds
+    if(!$monitor -and !$retiring){$script:deadline=[math]::Min([long]375000,[long]$deadline)}
+    Assert-Live
+    if(!$retiring){$writer.WriteLine("STAGE $Name $Seconds")}
+}
+function New-WorkSpace {
+    $script:space=[RunspaceFactory]::CreateRunspace()
+    $space.Open()
+    $space.SessionStateProxy.SetVariable('shared',$shared)
+}
+# PowerShell Direct and file copies are synchronous and can get stuck.
+# Poll on a separate thread from the runspace. Never close the only
+# control channel or wait on Stop() before revoking the relay.
+function Invoke-Bounded([scriptblock]$Action) {
+    $op=[PowerShell]::Create()
+    $op.Runspace=$space
+    $null=$op.AddScript('$ErrorActionPreference="Stop";'+$Action.ToString()+[Environment]::NewLine+"'complete'",$false)
+    $pending=$null
+    try{
+        Assert-Live
+        $pending=$op.BeginInvoke()
+        while(!$pending.AsyncWaitHandle.WaitOne(120)){Assert-Live}
+        Assert-Live
+        $result=$op.EndInvoke($pending)
+        if(!$result.Count -or $result[-1] -ne 'complete'){throw 'Step did not complete'}
+    }finally{
+        if($pending -and !$pending.IsCompleted){
+            $script:abandoned=$op
+            $script:space=$null
+            $null=$op.BeginStop($null,$null)
+        }else{$op.Dispose()}
+    }
+}
+function Start-Gateway {
+    Start-Stage gateway 52
     $p=[Diagnostics.ProcessStartInfo]::new()
     $p.FileName=Join-Path $root 'SecureTunnel.Profiles.exe'
     $p.Arguments="vm-gateway $ProfileId"
     $p.WorkingDirectory=$root
     $p.UseShellExecute=$false;$p.CreateNoWindow=$true
     $p.RedirectStandardInput=$true;$p.RedirectStandardOutput=$true
-    $gateway=[Diagnostics.Process]::Start($p)
+    $script:gateway=[Diagnostics.Process]::Start($p)
     $ready=$gateway.StandardOutput.ReadLineAsync()
-    for($i=0;$i -lt 150 -and !$ready.IsCompleted;$i++){
-        if($cancel.IsCompleted){throw 'Cancelled'}
-        Start-Sleep -Milliseconds 400
-    }
-    if(!$ready.IsCompleted -or $gateway.HasExited -or $ready.Result -notmatch '^([0-9a-f]{64}) ([0-9a-fA-F.:]+)$'){
-        if($gateway.HasExited){$phase='gateway-'+$gateway.ExitCode}
+    while(!$ready.IsCompleted){Assert-Live;Start-Sleep -Milliseconds 100}
+    if($ready.Result -cnotmatch '^([0-9a-f]{64}) ([0-9.]{7,15})$'){
+        $null=$gateway.WaitForExit(500)
+        Set-GatewayFailure
         throw 'Endpoint not verified'
     }
-    $token=$Matches[1];$ip=$Matches[2]
-    $phase='guest-TUN'
-    Test-Guard
-    if($cancel.IsCompleted -or $gateway.HasExited){throw 'Stopped'}
-    Invoke-Command -Session $session -ArgumentList $dir,$token -ScriptBlock {
-        param($dir,$key)
-        $ErrorActionPreference='Stop'
-        $nic=Get-NetIPAddress -IPAddress 10.77.0.2
-        # Bring forward a managed RC4 guest with its former public resolver.
-        # These extra guest rules cannot replace the fail-closed Hyper-V ACL.
-        if(@($nic).Count -ne 1){throw 'Ambiguous guest interface'}
-        Set-DnsClientServerAddress -InterfaceIndex $nic.InterfaceIndex -ResetServerAddresses
-        Set-DnsClient -InterfaceIndex $nic.InterfaceIndex -RegisterThisConnectionsAddress $false
-        foreach($proto in 'UDP','TCP'){
-            $title="SecureTunnel underlay DNS $proto"
-            if(!(Get-NetFirewallRule -DisplayName $title -ErrorAction SilentlyContinue|Where-Object {$_.Direction -eq 'Outbound' -and $_.Enabled -eq 'True' -and $_.Action -eq 'Block'})){
-                New-NetFirewallRule -DisplayName $title -InterfaceAlias $nic.InterfaceAlias -Direction Outbound -Protocol $proto -RemotePort 53 -Action Block -Profile Any|Out-Null
+    $shared.Key=$Matches[1];$script:ip=$Matches[2]
+    Assert-Live
+}
+function Confirm-Exit {
+    $shared.Probe=$null
+    if($monitor){
+        Start-Stage guest-probe 16
+        Invoke-Bounded { Test-GuestExit 1 }
+    }else{
+        Start-Stage guest-probe 38
+        Invoke-Bounded { Test-GuestExit 3 }
+    }
+    $shared.Error='probe'
+    $result=$shared.Probe
+    if($result -ceq 'timeout'){$shared.Error='timeout';throw 'Probe timeout'}
+    if($result -isnot [string] -or $result -cnotmatch '\A(ok|adapter|route|roots) (ok|skip|timeout|certificate|transport|http|body) (ok|skip|failed|timeout)(?: ([0-9.]{7,15}))?\z'){
+        throw 'Invalid probe response'
+    }
+    $route=$Matches[1];$https=$Matches[2];$dns=$Matches[3];$observed=$Matches[4]
+    $writer.WriteLine("RESULT $route $https $dns")
+    if($route -ne 'ok'){$shared.Error=$route;throw 'Guest route unavailable'}
+    if($https -ne 'ok'){$shared.Error='https-'+$https;throw 'Guest HTTPS failed'}
+    if($dns -ne 'ok'){$shared.Error='dns-'+$dns;throw 'Guest DNS failed'}
+    if(!$observed -or $observed -cne $ip){$shared.Error='mismatch';throw 'Exit mismatch'}
+    Assert-Live
+}
+function Stop-Relay {
+    if(!$gateway){return}
+    try{
+        if(!$gateway.HasExited){
+            try{$gateway.StandardInput.BaseStream.Close()}catch{}
+            if(!$gateway.WaitForExit(3000)){$gateway.Kill()}
+            if(!$gateway.WaitForExit(2000)){throw 'Gateway retirement unconfirmed'}
+        }
+    }finally{$gateway.Dispose()}
+}
+try {
+    $pipe.Connect(8000)
+    $writer=[IO.StreamWriter]::new($pipe,[Text.UTF8Encoding]::new($false));$writer.AutoFlush=$true
+    $reader=[IO.StreamReader]::new($pipe)
+    $cancel=$reader.ReadLineAsync()
+    $clock.Restart()
+    Start-Stage preflight 30
+    $gate=[Threading.Mutex]::new($false,'Global\SecureTunnel-GuestConnect-v1')
+    try{$owned=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owned=$true}
+    if(!$owned){$shared.Error='busy';throw 'Another guest connection is active'}
+    New-WorkSpace
+    Invoke-Bounded {
+        . $shared.Operations
+        $shared.Error='vm'
+        $shared.Id=(Get-VM -Name $shared.Name).Id
+        $shared.Uplinks=Read-Uplinks
+        Test-Guard -Upgrade
+    }
+    Start-Stage direct 30
+    Invoke-Bounded {
+        $shared.Error='credentials'
+        $credPath=Join-Path $env:LOCALAPPDATA ("SecureTunnelWindows\guest-"+$shared.Id+".dpapi")
+        $secure=ConvertTo-SecureString (Get-Content $credPath -Raw).Trim()
+        $shared.Cred=[pscredential]::new('agent',$secure)
+        $shared.Error='session'
+        $session=New-PSSession -VMId $shared.Id -Credential $shared.Cred
+    }
+    Start-Stage transfer 120
+    Invoke-Bounded {Copy-GuestEngine}
+    $writer.WriteLine("FILES "+$shared.Note)
+    Start-Gateway
+    Start-Stage policy 25
+    Invoke-Bounded {Test-Guard}
+    Start-Stage tunnel 30
+    Invoke-Bounded {Start-GuestTunnel}
+    Start-Stage adapter 22
+    Invoke-Bounded {Wait-GuestAdapter}
+    Confirm-Exit
+    Start-Stage final 25
+    Invoke-Bounded {Test-Guard;Invoke-Command -Session $session -ScriptBlock {if(!$global:stWorker -or $global:stWorker.HasExited){throw 'Engine ended'}}}
+    Assert-Live
+    $monitor=$true
+    $writer.WriteLine("VERIFIED $ip")
+    $n=0
+    while(!$cancel.IsCompleted){
+        Start-Sleep -Milliseconds 1000
+        if($cancel.IsCompleted){break}
+        if($gateway.HasExited){Set-GatewayFailure;throw 'Gateway lost'}
+        $n++
+        if($n%6 -eq 0){
+            Start-Stage monitor 25
+            Invoke-Bounded {
+                Test-Guard
+                $shared.Error='engine'
+                Invoke-Command -Session $session -ScriptBlock {if(!$global:stWorker -or $global:stWorker.HasExited){throw 'Guest offline'}}
             }
         }
-        if(!(Get-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)){
-            New-NetRoute -InterfaceIndex $nic.InterfaceIndex -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -PolicyStore ActiveStore | Out-Null
-        }
-        $cfg=@{
-            log=@{disabled=$true}
-            inbounds=@(@{type='tun';tag='guest';interface_name='STGuest';address=@('172.29.254.1/30','fd8b:80c8:42d1::1/126');auto_route=$true;strict_route=$true;stack='mixed';route_exclude_address=@('10.77.0.1/32')})
-            outbounds=@(@{type='shadowsocks';tag='relay';server='10.77.0.1';server_port=7890;method='aes-256-gcm';password=$key;udp_over_tcp=$true})
-            dns=@{servers=@(@{type='tcp';tag='protected';server='1.1.1.1';server_port=53;detour='relay'});final='protected'}
-            route=@{auto_detect_interface=$true;final='relay';rules=@(@{port=53;action='hijack-dns'})}
-        }
-        # Avoid the console writer's UTF-8 preamble. Some PowerShell Direct
-        # sessions have no console. Send the JSON as raw UTF-8 either way.
-        try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
-        $pi=[Diagnostics.ProcessStartInfo]::new()
-        $pi.FileName="$dir\sing-box.exe";$pi.WorkingDirectory=$dir
-        $pi.Arguments='run -c stdin';$pi.CreateNoWindow=$true;$pi.UseShellExecute=$false
-        $pi.RedirectStandardInput=$true;$pi.RedirectStandardError=$true
-        $global:stWorker=[Diagnostics.Process]::Start($pi)
-        $bytes=[Text.Encoding]::UTF8.GetBytes(($cfg|ConvertTo-Json -Compress -Depth 10))
-        $global:stWorker.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-        $global:stWorker.StandardInput.BaseStream.Close()
-        for($i=0;$i -lt 35;$i++){
-            Start-Sleep -Milliseconds 500
-            if($global:stWorker.HasExited){throw 'Guest engine exited'}
-            if(Get-NetAdapter -Name STGuest -ErrorAction SilentlyContinue){return}
-        }
-        throw 'No tunnel'
-    }|Out-Null
-    $phase='guest-HTTPS'
-    # Share public roots only for this process. No changes to guest trust stores.
-    $bundle=(Get-ChildItem Cert:\LocalMachine\Root|ForEach-Object{
-        '-----BEGIN CERTIFICATE-----'
-        [Convert]::ToBase64String($_.RawData,[Base64FormattingOptions]::InsertLineBreaks)
-        '-----END CERTIFICATE-----'
-    }) -join [char]10
-    $probeGuest={
-        param($dir,$roots,$tries)
-        try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)}catch{}
-        $v=[Diagnostics.ProcessStartInfo]::new()
-        $v.FileName="$dir\SecureTunnel.Profiles.exe";$v.Arguments='guest-exit';$v.RedirectStandardInput=$true;$v.UseShellExecute=$false
-        $v.RedirectStandardOutput=$true;$v.RedirectStandardError=$true;$v.CreateNoWindow=$true
-        for($i=0;$i -lt $tries;$i++){
-            $c=[Diagnostics.Process]::Start($v)
-            $bytes=[Text.Encoding]::UTF8.GetBytes($roots)
-            $c.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-            $c.StandardInput.BaseStream.Close()
-            try{
-                if(!$c.WaitForExit(10000)){$c.Kill()}
-                elseif($c.ExitCode -eq 0){return $c.StandardOutput.ReadToEnd()}
-                else{
-                    $code=$c.StandardError.ReadToEnd()
-                    if($code -in 'certificate','roots'){return "ERROR-$code"}
-                    if($i -eq $tries-1 -and $code -in 'route','adapter','transport','dns','timeout','http','body'){return "ERROR-$code"}
-                }
-            }finally{$c.Dispose()}
-            Start-Sleep 1
-        }
+        if($n%18 -eq 0){Confirm-Exit}
+        if(!$cancel.IsCompleted -and !$gateway.HasExited){$writer.WriteLine("VERIFIED $ip")}
     }
-    $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,5 -ScriptBlock $probeGuest
-    if($visible -match '^ERROR-([a-z]+)$'){$phase='guest-'+$Matches[1];throw 'Guest probe failure'}
-    if(!$visible -or $visible -ne $ip){throw 'Guest exit unverified'}
-    Test-Guard
-    if($cancel.IsCompleted -or $gateway.HasExited){throw 'Stopped'}
-    $phase='monitor'
-    $n=0
-    while(!$cancel.IsCompleted -and !$gateway.HasExited){
-        if($n%6 -eq 0){
-            Test-Guard
-            $live=Invoke-Command -Session $session -ScriptBlock { !$global:stWorker.HasExited }
-            if(!$live){throw 'Guest offline'}
-        }
-        if($n -gt 0 -and $n%18 -eq 0){
-            $writer.WriteLine('CHECKING')
-            $phase='guest-HTTPS'
-            $visible=Invoke-Command -Session $session -ArgumentList $dir,$bundle,1 -ScriptBlock $probeGuest
-            if($visible -match '^ERROR-([a-z]+)$'){$phase='guest-'+$Matches[1];throw 'Guest probe failure'}
-            if(!$visible -or $visible -ne $ip){throw 'Guest check failed'}
-            $phase='monitor'
-        }
-        if($cancel.IsCompleted){break}
-        if($gateway.HasExited){throw 'Stopped'}
-        $writer.WriteLine("VERIFIED $ip")
-        $n++
-        Start-Sleep -Seconds 1
+}catch{
+    if(!$cancel -or !$cancel.IsCompleted){
+        $failed=$true
+        try{if($writer){$writer.WriteLine("OFFLINE $phase "+$shared.Error)}}catch{}
     }
-    if($gateway.HasExited){throw 'Gateway lost'}
-} catch {
-    try{if($writer){$writer.WriteLine("OFFLINE $phase")}}catch{}
-    exit 1
-} finally {
-    if($gateway -and !$gateway.HasExited){
-        $gateway.StandardInput.BaseStream.Close()
-        if(!$gateway.WaitForExit(3000)){$gateway.Kill()}
+}finally{
+    $retiring=$true
+    $clean=$true
+    try{Stop-Relay}catch{$clean=$false}
+    $shared.Key=$null
+    if($space -or $shared.Dirty -or $shared.Uploading){
+        try{
+            Start-Stage cleanup 20
+            if(!$space){
+                New-WorkSpace
+                Invoke-Bounded {. $shared.Operations}
+            }
+            Invoke-Bounded {Remove-GuestChanges}
+        }catch{$clean=$false}
     }
-    if($session){
-        try{Invoke-Command -Session $session -ScriptBlock {
-            if($global:stWorker -and !$global:stWorker.HasExited){$global:stWorker.Kill();[void]$global:stWorker.WaitForExit(4000)}
-            Get-NetRoute -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -ErrorAction SilentlyContinue|Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-        } -ErrorAction SilentlyContinue|Out-Null}catch{}
-        Remove-PSSession $session -ErrorAction SilentlyContinue
+    if($space){$null=$space.CloseAsync()}
+    if(Test-Path -LiteralPath $shared.Archive){
+        try{Remove-Item -LiteralPath $shared.Archive -Force}catch{$clean=$false}
     }
+    if($owned){$gate.ReleaseMutex()}
+    if($gate){$gate.Dispose()}
     $pipe.Dispose()
 }
+if(!$clean){exit 2}
+if($failed){exit 1}
+exit 0

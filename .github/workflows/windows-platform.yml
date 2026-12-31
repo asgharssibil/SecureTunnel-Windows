@@ -171,4 +171,6 @@ jobs:
             else { Write-Host "OK $($f.FullName)" }
           }
           if ($bad -gt 0) { throw "$bad script(s) have syntax errors" }
-
+      - name: Check VM startup deadlines, cancellation and diagnostic redaction
+        shell: powershell
+        run: ./scripts/test-guest-deadlines.ps1

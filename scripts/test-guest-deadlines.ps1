@@ -1,0 +1,53 @@
+# In-memory supervisor checks. Never open a VM or start a real engine.
+$ErrorActionPreference='Stop'
+$root=Join-Path $PSScriptRoot '../tools/vm-isolation'
+$src=Get-Content -Raw (Join-Path $root 'Connect-Guest.ps1')
+$begin=$src.IndexOf('$gatewayErrors=@{')
+$end=$src.IndexOf('try {'+[char]10+'    $pipe.Connect')
+if($end -lt 0){$end=$src.IndexOf('try {'+[char]13+[char]10+'    $pipe.Connect')}
+if($begin -lt 1 -or $end -lt $begin){throw 'Controller source not found'}
+. ([scriptblock]::Create($src.Substring($begin,$end-$begin)))
+$shared=[hashtable]::Synchronized(@{Operations=(Join-Path $root 'Guest-Operations.ps1')})
+$writer=[IO.StringWriter]::new()
+$cancel=[Threading.Tasks.TaskCompletionSource[bool]]::new().Task
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$monitor=$false;$retiring=$false;$gateway=$null
+Start-Stage preflight 10
+New-WorkSpace
+Invoke-Bounded {. $shared.Operations; $fromSession=42}
+Invoke-Bounded {
+    if($fromSession -ne 42 -or !(Get-Command Copy-GuestEngine -ErrorAction Stop)){throw 'Lost persistent runspace'}
+    $shared.Note='test'
+}
+if($shared.Note -ne 'test'){throw 'Runspace did not persist'}
+$got=$false
+try{Invoke-Bounded {throw 'Expected error'}}catch{$got=$true}
+if(!$got){throw 'Exception was not observed'}
+Write-Output 'PASS persistent runspace, shared state and exception propagation'
+# Test a stalled operation rather than waiting for its own timeout.
+Start-Stage direct 1
+$timer=[Diagnostics.Stopwatch]::StartNew()
+$got=$false
+try{Invoke-Bounded {Start-Sleep -Seconds 30}}catch{$got=$true}
+if(!$got -or $shared.Error -ne 'timeout' -or $timer.Elapsed.TotalSeconds -gt 4 -or $space){throw 'No hard stop'}
+Write-Output 'PASS stalled operation interrupted by deadline'
+New-WorkSpace
+Start-Stage transfer 20
+$cancel=[Threading.Tasks.Task]::FromResult($true)
+$got=$false
+try{Invoke-Bounded {$shared.Note='unsafe'}}catch{$got=$true}
+if(!$got -or $shared.Error -ne 'cancelled' -or $shared.Note -eq 'unsafe'){throw 'Cancellation did not gate transfer'}
+$cancel=[Threading.Tasks.TaskCompletionSource[bool]]::new().Task
+$ip='192.0.2.1'
+Invoke-Bounded {function Test-GuestExit { $shared.Probe=$shared.Sample }}
+foreach($case in @('ok ok failed','route skip skip','ok timeout ok','ok ok ok 192.0.2.2','guest-private-data')){
+    $shared.Sample=$case
+    $got=$false
+    try{Confirm-Exit}catch{$got=$true}
+    if(!$got){throw 'False verification'}
+}
+$shared.Sample='ok ok ok 192.0.2.1'
+Confirm-Exit
+if($writer.ToString() -match '192\.0|guest-private-data'){throw 'Unsanitized diagnostic'}
+$space.Dispose()
+Write-Output 'PASS cancellation, independent DNS, route, HTTPS, mismatch, invalid data and redaction'

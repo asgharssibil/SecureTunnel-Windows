@@ -104,8 +104,19 @@ class Program {
      if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
      await Until(()=>Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"),45);
     }else{
-     await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out"),190);
-     if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}
+     await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out")||status.Text.StartsWith("VM shutdown"),430);
+     var log=Find<TextBox>("GuestReport");
+     if(log!=null){
+      foreach(var line in log.Text.Split('\n')){
+       if(System.Text.RegularExpressions.Regex.IsMatch(line,@"^\d+[.,]\d+s  [A-Za-z0-9 /·()+-]{1,120}\r?$"))
+        Console.WriteLine("STAGE "+line.Trim());
+      }
+     }
+     if(!status.Text.Contains("verified exit")){
+      Console.WriteLine("FAIL VM connection not verified");
+      await Until(()=>Find<Button>("ConnectButton").IsEnabled,40);
+      app.Shutdown(3);return;
+     }
     }
     Console.WriteLine("PASS installed WPF "+args[3]+" connection");
     File.WriteAllText(args[1],"ready");
@@ -120,7 +131,8 @@ class Program {
     }
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
     if(host)await Until(()=>status.Text.Contains(locked?"stopped":"Disconnected"),30);
-    await Task.Delay(3000);app.Shutdown(0);
+    if(!host)await Until(()=>Find<Button>("ConnectButton").IsEnabled,40);
+    await Task.Delay(1000);app.Shutdown(0);
    }catch(Exception e){
     var safe=Find<TextBlock>("CommandState").Text;
     if(System.Text.RegularExpressions.Regex.IsMatch(safe,@"^Service diagnostic: [A-Z_0-9]+$"))Console.WriteLine(safe);

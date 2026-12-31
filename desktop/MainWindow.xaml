@@ -28,6 +28,7 @@
             </ComboBox>
             <TextBlock Text="VM only uses the name on the Virtual machine tab. Exit checks use 1.1.1.1 over the VPN." TextWrapping="Wrap" MaxWidth="490" Margin="0,0,0,6"/>
             <TextBlock x:Name="GuestState" Text="VM · offline by default. Connect to verify the Hyper-V rules." MaxWidth="510" Foreground="#63EBD4" TextWrapping="Wrap" Margin="0,0,0,10"/>
+            <Button x:Name="RevealGuestExit" Click="RevealGuestExitClick" IsEnabled="False" HorizontalAlignment="Center" Content="Show verified VM exit IP"/>
             <WrapPanel HorizontalAlignment="Center">
               <Button x:Name="ConnectButton" Content="Connect" IsEnabled="False" Click="ConnectClick"/>
               <Button x:Name="DisconnectButton" Content="Disconnect" IsEnabled="False" Click="DisconnectClick"/>
@@ -67,7 +68,9 @@
           <TextBlock Text="DNS and IPv6 leakage: not verified" Margin="0,0,0,8"/>
           <TextBlock Text="{Binding Text,ElementName=HostExit}" TextWrapping="Wrap" Margin="0,0,0,8"/>
           <TextBlock Text="{Binding Text,ElementName=GuestState}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-          <TextBlock Text="VM sessions check HTTPS through the selected VPN." TextWrapping="Wrap"/>
+          <TextBlock Text="VM connection diagnostics · current session only" Margin="0,6,0,6"/>
+          <TextBox x:Name="GuestReport" IsReadOnly="True" Height="155" Padding="6" TextWrapping="Wrap"
+                   FontFamily="Consolas" Background="#101820" Foreground="#E4EDF4" VerticalScrollBarVisibility="Auto"/>
         </StackPanel>
       </TabItem>
       <TabItem Header="Virtual machine">
