@@ -1,4 +1,4 @@
-name: RC5 Win11 nested synthetic VLESS stage audit
+name: RC5 nested VLESS exact failure phase and independent control
 on:
   push:
     branches: [dot/rc5-win11-audit-1229]
@@ -62,19 +62,61 @@ jobs:
           Patch $cs 'await Until(()=>profiles.Items.Count>old.Count);' 'await Until(()=>profiles.Items.Count>old.Count); Mark("import_accepted");'
           Patch $cs 'await Until(()=>Find<Button>("ConnectButton").IsEnabled);' 'await Until(()=>Find<Button>("ConnectButton").IsEnabled); Mark("connect_enabled");'
           Patch $cs 'Click(Find<Button>("ConnectButton"));' 'Mark("connect_click"); Click(Find<Button>("ConnectButton")); Mark("connect_dispatched");'
-          Patch $cs 'if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}' 'if(!status.Text.Contains("verified exit")){Mark("not_verified"); Console.WriteLine("FAIL VM connection not verified");app.Shutdown(3);return;}'
+          Patch $cs 'if(!status.Text.Contains("verified exit")){Console.WriteLine("FAIL "+status.Text);app.Shutdown(3);return;}' 'if(!status.Text.Contains("verified exit")){Mark("not_verified"); var reason="unknown"; var match=System.Text.RegularExpressions.Regex.Match(status.Text,@"^VM offline.*check (pipe|Hyper-V|guest-sign-in|engine-copy|VPN-check|gateway-[0-9]+|guest-TUN|guest-HTTPS|guest-route|guest-adapter|guest-transport|guest-dns|guest-timeout|guest-http|guest-body|guest-certificate|guest-roots|monitor)$"); if(match.Success) reason=match.Groups[1].Value.ToLowerInvariant().Replace("-","_"); else if(status.Text.StartsWith("VM unavailable")) reason="unavailable"; else if(status.Text.Contains("timed out")) reason="ui_timeout"; else if(status.Text.StartsWith("VM offline")) reason="offline_other"; Mark("failure_"+reason); Console.WriteLine("FAIL VM connection not verified");app.Shutdown(3);return;}'
           Patch $cs 'File.WriteAllText(args[1],"ready");' 'Mark("verified_exit"); File.WriteAllText(args[1],"ready");'
           Patch $cs '}catch(Exception e){' '}catch(Exception e){ Mark("exception_"+stage.Replace(" ","_"));'
           $inner='./scripts/inner-reboot.ps1'
           $old='$profile=@{type=''shadowsocks'';server=''10.77.0.1'';server_port=18991;method=''aes-256-gcm'';password=$key}|ConvertTo-Json -Compress'
           $new='$profile="vless://${uuid}@10.77.0.1:18992?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"'
           Patch $inner $old $new
+          # Independent host-side positive control through the exact synthetic VLESS peer.
+          # The address is a disposable local-only fixture and no VM ACL is modified.
+          $control=@'
+              Test-Fixture
+              $controlPort=0
+              $portProbe=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+              $portProbe.Start()
+              try{$controlPort=$portProbe.LocalEndpoint.Port}finally{$portProbe.Stop()}
+              $controlConfig=@{
+                  log=@{disabled=$true}
+                  inbounds=@(@{type='socks';tag='probe';listen='127.0.0.1';listen_port=$controlPort})
+                  outbounds=@(@{type='vless';tag='test';server='10.77.0.1';server_port=18992;uuid=$uuid;tls=@{enabled=$true;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}})
+                  route=@{final='test'}
+              }
+              $controlProc=$null
+              try{
+                  $controlProc=Start-Tool $engine 'run -c stdin' $root
+                  $controlBytes=[Text.Encoding]::UTF8.GetBytes(($controlConfig|ConvertTo-Json -Compress -Depth 12))
+                  $controlProc.StandardInput.BaseStream.Write($controlBytes,0,$controlBytes.Length)
+                  $controlProc.StandardInput.BaseStream.Close()
+                  for($i=0;$i -lt 25;$i++){
+                      if($controlProc.HasExited -or (Get-NetTCPConnection -LocalPort $controlPort -State Listen -ErrorAction SilentlyContinue)){break}
+                      Start-Sleep -Milliseconds 400
+                  }
+                  $controlReady=(!$controlProc.HasExited -and [bool](Get-NetTCPConnection -LocalPort $controlPort -State Listen -ErrorAction SilentlyContinue))
+                  Write-Output ("OBSERVED independent VLESS SOCKS listener="+$controlReady)
+                  $controlOK=$false
+                  if($controlReady){
+                      for($a=0;$a -lt 2 -and !$controlOK;$a++){
+                          $trace=@(& curl.exe -4 -fs --noproxy 'unused.invalid' --proxy "socks5h://127.0.0.1:$controlPort" --max-time 8 https://1.1.1.1/cdn-cgi/trace 2>$null)
+                          $controlOK=($LASTEXITCODE -eq 0 -and [bool]($trace -match '^ip='))
+                      }
+                  }
+                  Write-Output ("OBSERVED independent VLESS HTTPS through fixture="+$controlOK)
+              }catch{
+                  Write-Output 'OBSERVED independent VLESS control exception'
+              }finally{
+                  if($controlProc){if(!$controlProc.HasExited){$controlProc.Kill();$null=$controlProc.WaitForExit(5000)};$controlProc.Dispose()}
+                  $controlConfig=$null;$controlBytes=$null;$trace=$null
+              }
+          '@
+          Patch $inner '    $dnsPeer=Start-Tool $fixture ''dns'' $work' ($control+[Environment]::NewLine+'    $dnsPeer=Start-Tool $fixture ''dns'' $work')
           # Only log fixed identifiers, regardless of app output or profile.
           $old='if(!(Test-Path $ready)){'
           $new=@'
           $stagePath=$ready+'.stages'
           if(Test-Path -LiteralPath $stagePath){
-              Get-Content -LiteralPath $stagePath|Where-Object {$_ -match '^(entry|pre_app|app_created|window_created|loaded|profiles_ready|stdin_received|import_dialog|import_accepted|connect_enabled|connect_click|connect_dispatched|verified_exit|not_verified|exception_[a-z_]+)$'}|ForEach-Object {Write-Output ("OBSERVED VLESS stage="+$_)}
+              Get-Content -LiteralPath $stagePath|Where-Object {$_ -match '^(entry|pre_app|app_created|window_created|loaded|profiles_ready|stdin_received|import_dialog|import_accepted|connect_enabled|connect_click|connect_dispatched|verified_exit|not_verified|failure_[a-z_0-9]+|exception_[a-z_]+)$'}|ForEach-Object {Write-Output ("OBSERVED VLESS stage="+$_)}
           }else{Write-Output 'OBSERVED VLESS stage file absent'}
           if($ui.HasExited){Write-Output ("OBSERVED VLESS UI exit code="+$ui.ExitCode)}
           if(!(Test-Path $ready)){
