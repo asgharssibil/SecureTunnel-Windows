@@ -214,8 +214,135 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
+    if($env:ST_LAB_MODE -eq 'stall'){
+    function Guard-Snapshot {
+        Get-VMNetworkAdapterExtendedAcl -VMName $agent|Sort-Object Direction,Weight|Select-Object Direction,Weight,Protocol,Action,LocalIPAddress,RemoteIPAddress,LocalPort,RemotePort|ConvertTo-Json -Compress
+    }
+    $expectedAcl=Guard-Snapshot
+    function Confirm-Host {
+        if((Guard-Snapshot) -cne $expectedAcl){throw 'STCHECK-ACL'}
+        if((Snapshot) -ne $base){throw 'Host changed'}
+        Write-Output 'PASS lab host public IP, DNS, routes and guest ACL unchanged'
+    }
+    $offline={
+        $ErrorActionPreference='Stop'
+        $dir='C:\Program Files\SecureTunnel Guest'
+        if(Get-Process sing-box,SecureTunnel.Profiles -ErrorAction SilentlyContinue){throw 'STCHECK-ORPHAN'}
+        if(Get-NetAdapter -Name STGuest -ErrorAction SilentlyContinue|Where-Object Status -eq Up){throw 'STCHECK-ADAPTER'}
+        if(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -NextHop '10.77.0.1' -ErrorAction SilentlyContinue){throw 'STCHECK-ROUTE'}
+        if(Get-ChildItem $dir -File -ErrorAction SilentlyContinue|Where-Object Extension -in '.pid','.zip','.route','.probe','.run'){throw 'STCHECK-FILES'}
+        if((Get-CimInstance Win32_ComputerSystem).Model -ne 'Virtual Machine'){throw 'STCHECK-LAB'}
+        $ip=Get-NetIPAddress -IPAddress 10.77.0.2
+        $r=$null
+        try{
+            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled False
+            if(Get-NetFirewallProfile|Where-Object Enabled -eq True){throw 'STCHECK-FIREWALL'}
+            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ServerAddresses '8.8.8.8'
+            $r=New-NetRoute -InterfaceIndex $ip.InterfaceIndex -DestinationPrefix '1.1.1.1/32' -NextHop '10.77.0.1' -PolicyStore ActiveStore
+            foreach($test in @('10.77.0.1:18991','10.77.0.1:7890','1.1.1.1:443','8.8.8.8:53')){
+                $tcp=[Net.Sockets.TcpClient]::new()
+                try{
+                    try{[void]$tcp.ConnectAsync($test.Split(':')[0],[int]$test.Split(':')[1]).Wait(2000)}catch{}
+                    if($tcp.Connected){throw 'STCHECK-DIRECT'}
+                }finally{$tcp.Dispose()}
+            }
+            Clear-DnsClientCache
+            if(Resolve-DnsName example.com. -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue){throw 'STCHECK-DNS'}
+            $null=& curl.exe --noproxy '*' -4 --max-time 5 -fs --ssl-no-revoke --cacert C:\Windows\Temp\witness.pem https://1.1.1.1/cdn-cgi/trace
+            if(!$LASTEXITCODE){throw 'STCHECK-HTTPS'}
+        }finally{
+            if($r){$r|Remove-NetRoute -Confirm:$false}
+            Set-NetFirewallProfile -Profile Public,Private,Domain -Enabled True
+            Set-DnsClientServerAddress -InterfaceIndex $ip.InterfaceIndex -ResetServerAddresses
+        }
+        Write-Output 'PASS guest offline despite admin disabling guest firewall, changing DNS and adding route'
+    }
+    function Confirm-Offline {
+        Start-Sleep 3
+        if(Get-Process SecureTunnel.Relay -ErrorAction SilentlyContinue){throw 'STCHECK-RELAY'}
+        if(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue){throw 'STCHECK-PORT'}
+        if(!(Get-NetTCPConnection -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-WITNESS'}
+        Invoke-Command -Session $session -ScriptBlock $offline
+        Confirm-Host
+        Write-Output 'PASS relay, engine, temp files and guest default route retired'
+    }
+    $profile="vless://${uuid}@10.77.0.1:18992?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"
+    Copy-Item .\cmd\stprofiles\trace-roots.pem -ToSession $session -Destination C:\Windows\Temp\witness.pem
+    $ownedId=(Get-VM -Name $agent).Id
+    $modes='Stall','Cancel','Reuse','Silent'
+    $silent=$null
+    foreach($kind in $modes){
+        $ready=Join-Path $work "$kind.ready"
+        $stop=Join-Path $work "$kind.stop"
+        Write-Output "OBSERVED starting $kind"
+        if($kind -eq 'Silent'){
+            # Accept TCP on the isolated lab service address. No VLESS or
+            # TLS bytes are returned, so the real gateway must time out.
+            $silent=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse('10.77.0.1'),18994)
+            $silent.Start(64)
+            $profile=$profile.Replace(':18992?',':18994?')
+        }
+        $ui=Start-Tool "$root\GuestWindow.exe" ($agent+' "'+$ready+'" "'+$stop+'" '+$kind) $root
+        $reader=$ui.StandardOutput.ReadToEndAsync()
+        $errors=$ui.StandardError.ReadToEndAsync()
+        if($kind -in 'Stall','Silent'){
+            $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
+            $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
+            [Array]::Clear($bytes,0,$bytes.Length)
+        }
+        $ui.StandardInput.BaseStream.Close()
+        $end=(Get-Date).AddMinutes(8)
+        $injected=$false
+        while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){
+            if($kind -eq 'Stall' -and !$injected -and (Test-Path ($ready+'.pause'))){
+                $vm=Get-VM -Id $ownedId
+                if($vm.Name -ne $agent -or $vm.Notes -ne 'SecureTunnel AgentVM v1' -or $vm.State -ne 'Running'){throw 'Lab identity changed'}
+                $relay=Get-Process SecureTunnel.Relay -ErrorAction Stop
+                if($relay.Path -ne "$root\SecureTunnel.Relay.exe"){throw 'Unexpected relay'}
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                Suspend-VM -VM $vm -Confirm:$false
+                try{
+                    if((Get-VM -Id $ownedId).State -ne 'Paused'){throw 'Did not suspend lab VM'}
+                    Write-Output 'OBSERVED held guest during adapter or route verification'
+                    if(!$relay.WaitForExit(48000)){throw 'Relay alive beyond deadline'}
+                    if(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue){throw 'Relay still listening'}
+                    Write-Output ("PASS relay retired during forced stall after "+[int]$watch.Elapsed.TotalSeconds+" seconds")
+                    $injected=$true
+                }finally{Resume-VM -VM $vm -Confirm:$false}
+            }
+            Start-Sleep -Milliseconds 75
+        }
+        if(Test-Path $ready){
+            if($kind -ne 'Reuse'){throw 'Unexpected verified UI after interruption'}
+            Invoke-Command -Session $session -ScriptBlock $testTraffic
+            Confirm-Host
+            Set-Content -LiteralPath $stop -Value done
+        }
+        if(!$ui.WaitForExit(50000)){throw 'UI cleanup timeout'}
+        $lines=$reader.Result -split '[\r\n]+'
+        foreach($line in $lines){
+            if($line -match '^(STAGE |PASS WPF |PASS installed WPF |FAIL (VM|WPF)|CLEANUP )'){Write-Output "OBSERVED $line"}
+        }
+        Write-Output ("OBSERVED "+$kind+" UI code="+$ui.ExitCode)
+        if($session.State -ne 'Opened' -or $session.Availability -ne 'Available'){Open-Guest}
+        Confirm-Offline
+        if($kind -eq 'Stall'){
+            if(!$injected -or $ui.ExitCode -ne 3 -or !($lines -match 'STAGE .* (timeout|session|probe|policy)$')){throw 'Pause failure not detected'}
+        }elseif($kind -eq 'Silent'){
+            if(!$silent.Pending()){throw 'Silent endpoint received no connections'}
+            $silent.Stop()
+            if($ui.ExitCode -ne 3 -or !($lines -match 'STAGE .*Gateway and VPN HTTPS .*timeout')){throw 'Actual gateway timeout not confirmed'}
+            Write-Output 'PASS actual silent endpoint timeout rejected and cleaned up'
+        }elseif($kind -eq 'Cancel'){
+            if($ui.ExitCode -or !($lines -match 'PASS WPF cancellation')){throw 'UI cancellation unconfirmed'}
+        }elseif($ui.ExitCode -or !(Test-Path $ready)){throw 'Cannot reconnect after interruption'}
+        if(!($lines -match 'CLEANUP complete')){throw 'Helper cleanup unconfirmed'}
+        Write-Output "PASS $kind verified"
+    }
+        return
+    }
     $failed=@()
-    $scopes=@('Guest','Windows')
+    $scopes=@('Guest')
     if($env:WINDOWS_ONLY -eq '1'){$scopes=@('Windows')}
     foreach($scope in $scopes){
         if($scope -eq 'Windows'){
@@ -453,6 +580,7 @@ try {
     }
     if($failed.Count){throw ("Unqualified cases "+($failed -join ', '))}
 } finally {
+    if($silent){$silent.Stop()}
     if($ui -and !$ui.HasExited){$ui.Kill()}
     if($native -and !$native.HasExited){$native.Kill()}
     if($dnsPeer -and !$dnsPeer.HasExited){$dnsPeer.Kill()}
