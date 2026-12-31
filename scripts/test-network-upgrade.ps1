@@ -19,6 +19,11 @@ try{
     Get-NetFirewallRule -Name $rule|Get-NetFirewallInterfaceFilter|Select-Object InterfaceAlias|Format-List
     & powershell.exe -NoProfile -File $script -Action Verify -VMName $vm
     if($LASTEXITCODE){throw 'Fresh rule did not validate'}
+    for($i=0;$i -lt 2;$i++){
+        $verified=@(& $script -Action Verify -VMName $vm -ConnectCheck)
+        if($verified.Count -ne 1 -or $verified[0] -cne 'isolation-verified'){throw 'In-process verification failed'}
+    }
+    Write-Output 'PASS repeated in-process isolation verification'
     Get-NetFirewallRule -Name $rule|Set-NetFirewallRule -Program $old -Confirm:$false
     & powershell.exe -NoProfile -File $script -Action Verify -VMName $vm -UpgradeRelay
     if($LASTEXITCODE){throw 'Upgrade failed'}
@@ -29,7 +34,10 @@ try{
     Get-NetFirewallRule -Name $rule|Set-NetFirewallRule -RemoteAddress '10.77.0.3' -Confirm:$false
     $bad=& powershell.exe -NoProfile -File $script -Action Verify -VMName $vm -UpgradeRelay
     if(!$LASTEXITCODE){throw 'Mismatched guest scope accepted'}
-    Write-Output 'PASS unexpected address rejected'
+    $rejected=$false
+    try{$null=& $script -Action Verify -VMName $vm -ConnectCheck}catch{$rejected=$true}
+    if(!$rejected){throw 'In-process verification accepted mismatched guest scope'}
+    Write-Output 'PASS unexpected address rejected by both verification paths'
     $global:LASTEXITCODE=0
 }finally{
     Remove-VM -VM $agent -Force

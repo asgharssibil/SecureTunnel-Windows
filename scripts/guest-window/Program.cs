@@ -104,7 +104,7 @@ class Program {
      if(!status.Text.Contains("Tunnel route ready"))throw new IOException();
      await Until(()=>Find<TextBlock>("HostExit").Text.Contains("HTTPS exit"),45);
     }else{
-     await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out")||status.Text.StartsWith("VM shutdown"),430);
+     await Until(()=>status.Text.Contains("verified exit")||status.Text.StartsWith("VM offline")||status.Text.StartsWith("VM unavailable")||status.Text.Contains("timed out")||status.Text.StartsWith("VM shutdown"),490);
      var log=Find<TextBox>("GuestReport");
      if(log!=null){
       foreach(var line in log.Text.Split('\n')){

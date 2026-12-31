@@ -86,11 +86,16 @@ param(
     [string]$VMName,
 
     # Only the elevated connection preflight may request this migration.
-    [switch]$UpgradeRelay
+    [switch]$UpgradeRelay,
+
+    # The connection supervisor needs a result without launching another
+    # PowerShell host or emitting network details to its console.
+    [switch]$ConnectCheck
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if($ConnectCheck -and ($Action -ne 'Verify' -or !$VMName)){throw 'Invalid connection verification'}
 
 $RuleName = "SecureTunnelAgent-Proxy-In-$SwitchName"
 $RuleGroup = 'SecureTunnel agent isolation'
@@ -385,10 +390,15 @@ function Invoke-Verify {
     $svc = Get-Service -Name SecureTunnelWindows -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -eq 'Running') { Add-Result $r 'SecureTunnel service' 'PASS' 'running' } else { Add-Result $r 'SecureTunnel service' 'WARN' 'not running' }
 
-    $r | Format-Table Result, Check, Detail -AutoSize -Wrap | Out-Host
-    Write-Host 'These checks inspect configuration only. They do not prove that the VM cannot reach the internet.'
-    Write-Host 'Run the manual checks in docs/VM_ISOLATION.md: stop the VPN, kill the engine, and watch the physical adapter.'
-    if ($r | Where-Object { $_.Result -eq 'FAIL' }) { exit 1 }
+    if(!$ConnectCheck){
+        $r | Format-Table Result, Check, Detail -AutoSize -Wrap | Out-Host
+        Write-Host 'These checks inspect configuration only. They do not prove that the VM cannot reach the internet.'
+        Write-Host 'Run the manual checks in docs/VM_ISOLATION.md: stop the VPN, kill the engine, and watch the physical adapter.'
+    }
+    if ($r | Where-Object { $_.Result -eq 'FAIL' }) {
+        if($ConnectCheck){throw 'Isolation check failed'}
+        exit 1
+    }
     if($migrate){
         # A previous RC binds this exact application rule to sing-box.exe.
         # Leave port ACLs, the VM NIC, routing and WFP untouched.
@@ -401,8 +411,9 @@ function Invoke-Verify {
         if($local.Group -ne $RuleGroup){throw 'Missing local rule.'}
         $local|Set-NetFirewallRule -Program $relay -Confirm:$false -ErrorAction Stop
         if((Get-RelayBinding) -ne $relay){throw 'Relay migration not confirmed.'}
-        Write-Host 'PASS previous scoped relay rule moved to the dedicated application'
+        if(!$ConnectCheck){Write-Host 'PASS previous scoped relay rule moved to the dedicated application'}
     }
+    if($ConnectCheck){return 'isolation-verified'}
 }
 
 # ------------------------------------------------------------------ Remove

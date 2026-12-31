@@ -43,7 +43,7 @@ function Start-Stage([string]$Name,[int]$Seconds){
     $script:phase=$Name
     $shared.Error='failed'
     $script:deadline=$clock.ElapsedMilliseconds+1000*$Seconds
-    if(!$monitor -and !$retiring){$script:deadline=[math]::Min([long]375000,[long]$deadline)}
+    if(!$monitor -and !$retiring){$script:deadline=[math]::Min([long]420000,[long]$deadline)}
     Assert-Live
     if(!$retiring){$writer.WriteLine("STAGE $Name $Seconds")}
 }
@@ -133,7 +133,7 @@ try {
     $reader=[IO.StreamReader]::new($pipe)
     $cancel=$reader.ReadLineAsync()
     $clock.Restart()
-    Start-Stage preflight 30
+    Start-Stage preflight 45
     $gate=[Threading.Mutex]::new($false,'Global\SecureTunnel-GuestConnect-v1')
     try{$owned=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owned=$true}
     if(!$owned){$shared.Error='busy';throw 'Another guest connection is active'}
@@ -160,14 +160,14 @@ try {
     Invoke-Bounded {Copy-GuestEngine}
     $writer.WriteLine("FILES "+$shared.Note)
     Start-Gateway
-    Start-Stage policy 25
+    Start-Stage policy 40
     Invoke-Bounded {Test-Guard}
     Start-Stage tunnel 30
     Invoke-Bounded {Start-GuestTunnel}
     Start-Stage adapter 22
     Invoke-Bounded {Wait-GuestAdapter}
     Confirm-Exit
-    Start-Stage final 25
+    Start-Stage final 40
     Invoke-Bounded {Test-Guard;Invoke-Command -Session $session -ScriptBlock {if(!$global:stWorker -or $global:stWorker.HasExited){throw 'Engine ended'}}}
     Assert-Live
     $monitor=$true

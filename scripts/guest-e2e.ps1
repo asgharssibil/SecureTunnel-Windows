@@ -306,7 +306,7 @@ try {
                     $bytes=[Text.Encoding]::UTF8.GetBytes($profile)
                     $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
                     $ui.StandardInput.BaseStream.Close()
-                    $end=(Get-Date).AddMinutes(8)
+                    $end=(Get-Date).AddMinutes(9)
                     while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
                     if(!(Test-Path $ready)){throw 'Integrated GUI handshake failed'}
                     if((Snapshot) -ne $base){throw 'Host IP/DNS or default route changed'}

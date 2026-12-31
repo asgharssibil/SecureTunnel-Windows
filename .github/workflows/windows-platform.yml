@@ -174,3 +174,6 @@ jobs:
       - name: Check VM startup deadlines, cancellation and diagnostic redaction
         shell: powershell
         run: ./scripts/test-guest-deadlines.ps1
+      - name: Verify isolation in the same process and reject mismatched firewall scope
+        shell: powershell
+        run: ./scripts/test-network-upgrade.ps1

@@ -12,10 +12,10 @@ function Test-Guard([switch]$Upgrade) {
     if((Read-Uplinks) -ne $shared.Uplinks){throw 'Network changed'}
     $shared.Error='policy'
     $net=Join-Path $PSScriptRoot 'Manage-AgentNetwork.ps1'
-    $opt=@()
-    if($Upgrade){$opt+='-UpgradeRelay'}
-    $null=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $net -Action Verify -VMName $shared.Name -SwitchName AgentLAN @opt
-    if($LASTEXITCODE -ne 0){throw 'Network preflight'}
+    # Keep the host modules loaded across checks, but query every live
+    # policy each time. Accept only the explicit final success marker.
+    $verified=@(& $net -Action Verify -VMName $shared.Name -SwitchName AgentLAN -UpgradeRelay:$Upgrade -ConnectCheck)
+    if($verified.Count -ne 1 -or $verified[0] -cne 'isolation-verified'){throw 'Network preflight'}
     $vm=Get-VM -Id $shared.Id
     if($vm.Name -ne $shared.Name -or $vm.Notes -ne 'SecureTunnel AgentVM v1' -or $vm.State -ne 'Running'){throw 'Unsupported VM'}
     $nic=@(Get-VMNetworkAdapter -VM $vm)

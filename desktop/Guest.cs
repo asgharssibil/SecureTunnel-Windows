@@ -110,7 +110,7 @@ public partial class MainWindow
             await pipe.WaitForConnectionAsync(timeout.Token);
             // A stage's budget includes its full call, not the gap between
             // messages. Repeated notes cannot reset either startup deadline.
-            var startup=clock.Elapsed+TimeSpan.FromSeconds(380);
+            var startup=clock.Elapsed+TimeSpan.FromSeconds(425);
             var deadline=clock.Elapsed+TimeSpan.FromSeconds(10);
             using var input=new StreamReader(pipe,Encoding.UTF8);
             while(true){

@@ -77,3 +77,17 @@ Write-Output 'PASS cancellation, independent DNS, route, HTTPS, mismatch, invali
     if($shared.Dirty -or $shared.Uploading -or $counts.Open -ne 2 -or $counts.Clear -ne 2 -or $counts.Close -ne 3){throw 'Guest cleanup retry failed'}
     Write-Output 'PASS cleanup after paused guest and lost PowerShell Direct session'
 }
+
+# Keep the WPF aggregate, stage limits and helper on the same budget.
+$sum=0
+foreach($name in 'preflight','direct','transfer','gateway','policy','tunnel','adapter','guest-probe','final'){
+    $limits=[regex]::Matches($src,"Start-Stage $name ([0-9]+)")
+    if(!$limits.Count){throw 'Missing startup budget'}
+    $sum+=($limits|ForEach-Object {[int]$_.Groups[1].Value}|Measure-Object -Maximum).Maximum
+}
+$ui=Get-Content -Raw (Join-Path $PSScriptRoot '../desktop/Guest.cs')
+if($sum -gt 420 -or !$src.Contains('[long]420000') -or !$src.Contains('Start-Stage gateway 52') -or
+   !$ui.Contains('clock.Elapsed+TimeSpan.FromSeconds(425)') -or !$ui.Contains('TimeSpan.FromSeconds(budget+5)')){
+    throw 'Inconsistent connection deadlines'
+}
+Write-Output 'PASS all connection stages fit the UI and helper deadlines'
