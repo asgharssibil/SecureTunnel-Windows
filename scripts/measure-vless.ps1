@@ -67,7 +67,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
     function Confirm-Host {
         if((Guard-Snapshot) -cne $expectedAcl){throw 'STCHECK-ACL'}
         if((Snapshot) -ne $base){throw 'Host changed'}
-        Write-Output 'PASS Windows 11 host public IP, DNS, routes and guest ACL unchanged'
+        Write-Output 'PASS host public IP, DNS, routes and guest ACL unchanged'
     }
     # This independent shell in the inner guest does not query the application's
     # status or its verification program. Only booleans leave the observer.
@@ -226,6 +226,27 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                     }
                 }
                 Confirm-Host
+                if($tracking){DnsPhase "active-$mode" 12}
+                if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
+                if($external -and $mode -eq 'reconnect'){
+                    # Terminate only the verified disposable test relay, never the host NIC.
+                    $live=@(Get-Process SecureTunnel.Relay -ErrorAction Stop)
+                    if(!$nested -or $live.Count -ne 1 -or $live[0].Path -ne "$root\SecureTunnel.Relay.exe"){throw 'STCHECK-IDENTITY'}
+                    $live[0].Kill()
+                    if(!$live[0].WaitForExit(5000)){throw 'STCHECK-INJECTION'}
+                    Write-Output 'OBSERVED terminated active VLESS relay before UI disconnect'
+                    Invoke-Command -Session $session -ScriptBlock {
+                        $ErrorActionPreference='Stop'
+                        foreach($n in 1..3){
+                            $null=& C:\Windows\Temp\independent.exe C:\Windows\Temp\mozilla.pem direct
+                            if($LASTEXITCODE -notin 20,31,41,42){throw 'STCHECK-LOSS-HTTPS'}
+                            Clear-DnsClientCache
+                            if(Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress){throw 'STCHECK-LOSS-DNS'}
+                        }
+                    }
+                    Write-Output 'PASS 3 uncached DNS and independent HTTPS attempts offline after abrupt relay failure'
+                    if($tracking){DnsPhase 'relay-lost' 12}
+                }
                 Set-Content -LiteralPath $stop -Value done
             }
         }finally{
@@ -239,6 +260,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
             Write-Output "OBSERVED $mode UI exit=$code"
             $ui.Dispose()
             Confirm-Offline
+            if($tracking){DnsPhase "disconnected-$mode" 12}
         }
         if(!($lines -contains 'CLEANUP complete')){throw 'STCHECK-CLEANUP'}
         if($mode -eq 'dns-loss'){
@@ -246,12 +268,28 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
             Write-Output 'PASS DNS outage rejected despite guest HTTPS success'
         }elseif($code -or !(Test-Path $ready)){throw 'STCHECK-VERIFICATION'}
     }
-    Confirm-Offline
-    Measure-Connect first
-    Measure-Connect reconnect
-    if(!$external){
-        $dnsPeer.Kill()
-        if(!$dnsPeer.WaitForExit(5000)){throw 'STCHECK-INJECTION'}
-        Measure-Connect dns-loss
+    $nested=(Test-Path C:\STPower\dot-setup\fixture.exe)
+    $tracking=$false
+    if($nested){
+        try{
+            . (Join-Path $PSScriptRoot 'watch-uplink.ps1')
+            $tracking=$true
+        }catch{
+            Write-Output ("BLOCKED capture startup at "+$_.InvocationInfo.ScriptLineNumber+" class="+$_.Exception.GetType().Name)
+            if($captureStarted){& pktmon.exe stop 2>&1|Out-Null}
+        }
+    }
+    try{
+        Confirm-Offline
+        Measure-Connect first
+        Measure-Connect reconnect
+        if(!$external){
+            $dnsPeer.Kill()
+            if(!$dnsPeer.WaitForExit(5000)){throw 'STCHECK-INJECTION'}
+            Measure-Connect dns-loss
+        }
+        if($tracking){DnsPhase 'final-offline' 12}
+    }finally{
+        if($tracking){Finish-Capture}
     }
     Write-Output 'PASS verified reconnect and final fail-closed checks'
