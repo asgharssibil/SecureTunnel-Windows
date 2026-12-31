@@ -68,7 +68,7 @@ class Program {
     var profiles=Find<ComboBox>("ConnectionProfile");
     var old=profiles.Items.Cast<ProfileItem>().Select(p=>p.Id).ToHashSet();
     ProfileItem added;
-    if(args[3]=="Reuse"){
+    if(args[3] is "Reuse" or "Cancel"){
      added=profiles.Items.Cast<ProfileItem>().Single(p=>p.Protocol=="vless");
     }else{
     _=w.Dispatcher.BeginInvoke(new Action(()=>{
@@ -102,7 +102,26 @@ class Program {
      });
     }
     var previous=Find<TextBlock>("CommandState").Text;
+    if(args[3]=="Stall"){
+     var report=Find<TextBox>("GuestReport");
+     report.TextChanged+=(_,_)=>{
+      if(report.Text.Contains("STGuest adapter and IPv4 (22s)")&&!File.Exists(args[1]+".pause"))
+       File.WriteAllText(args[1]+".pause","hold");
+     };
+    }
     Click(Find<Button>("ConnectButton"));
+    void ReportCleanup(){
+     var text=Find<TextBox>("GuestReport").Text;
+     Console.WriteLine(text.Contains("Helper cleanup completed")?"CLEANUP complete":"CLEANUP unconfirmed");
+    }
+    if(args[3]=="Cancel"){
+     await Until(()=>Find<TextBox>("GuestReport").Text.Contains("Guest TUN startup"),360);
+     Click(Find<Button>("DisconnectButton"));
+     await Until(()=>Find<Button>("ConnectButton").IsEnabled,42);
+     if(!Find<TextBox>("GuestReport").Text.Contains("Stop requested"))throw new IOException();
+     Console.WriteLine("PASS WPF cancellation");
+     ReportCleanup();app.Shutdown(0);return;
+    }
     var status=Find<TextBlock>(host?"ConnectionState":"GuestState");
     if(host){
      await Until(()=>status.Text.Contains("Tunnel route ready")||(!locked&&status.Text.Contains("stopped"))||status.Text.Contains("Error")||(Find<TextBlock>("CommandState").Text!=previous&&Find<TextBlock>("CommandState").Text.Contains("diagnostic")),90);
@@ -120,7 +139,7 @@ class Program {
      if(!status.Text.Contains("verified exit")){
       Console.WriteLine("FAIL VM connection not verified");
       await Until(()=>Find<Button>("ConnectButton").IsEnabled,40);
-      app.Shutdown(3);return;
+      ReportCleanup();app.Shutdown(3);return;
      }
     }
     Console.WriteLine("PASS installed WPF "+args[3]+" connection");
@@ -137,6 +156,7 @@ class Program {
     if(Find<Button>("DisconnectButton").IsEnabled)Click(Find<Button>("DisconnectButton"));
     if(host)await Until(()=>status.Text.Contains(locked?"stopped":"Disconnected"),30);
     if(!host)await Until(()=>Find<Button>("ConnectButton").IsEnabled,40);
+    if(!host)ReportCleanup();
     await Task.Delay(1000);app.Shutdown(0);
    }catch(Exception e){
     var safe=Find<TextBlock>("CommandState").Text;
