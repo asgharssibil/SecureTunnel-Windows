@@ -204,7 +204,33 @@ try {
         $ui.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
         $ui.StandardInput.BaseStream.Close()
         $end=(Get-Date).AddSeconds(240)
-        while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){Start-Sleep 2}
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        $witness={
+            $ErrorActionPreference='SilentlyContinue'
+            $total=(Get-ChildItem 'C:\Program Files\SecureTunnel Guest' -File|Measure-Object -Property Length -Sum).Sum
+            $tun=[bool](Get-NetAdapter STGuest|Where-Object Status -eq Up)
+            $route=[bool](Get-NetRoute -InterfaceAlias STGuest -AddressFamily IPv4)
+            $worker=[bool](Get-Process sing-box)
+            $probe=[bool](Get-Process SecureTunnel.Profiles)
+            $trace=@(& curl.exe --noproxy '*' -4 -fs --max-time 6 --ssl-no-revoke https://1.1.1.1/cdn-cgi/trace 2>$null) -match '^ip='
+            $ok=($LASTEXITCODE -eq 0 -and [bool]$trace)
+            $dns=$false
+            if($tun){
+                $a=Resolve-DnsName tunnel-only.test. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
+                $dns=[bool]($a|Where-Object IPAddress -eq '198.18.11.7')
+            }
+            return "copyBytes=$([long]$total) worker=$worker adapter=$tun route=$route probing=$probe HTTPS=$ok fixtureDNS=$dns"
+        }
+        while(!$ui.HasExited -and !(Test-Path $ready) -and (Get-Date) -lt $end){
+            Start-Sleep 3
+            $relay=[bool](Get-Process SecureTunnel.Relay -ErrorAction SilentlyContinue)
+            $gw=[bool](Get-Process SecureTunnel.Profiles -ErrorAction SilentlyContinue)
+            try{
+                $state=Invoke-Command -Session $session -ScriptBlock $witness -ErrorAction Stop
+                Write-Output ("OBSERVED connect seconds="+[int]$watch.Elapsed.TotalSeconds+" gateway=$gw relay=$relay "+$state)
+            }catch{Write-Output 'OBSERVED independent guest check unavailable'}
+        }
+        Write-Output ("OBSERVED end seconds="+[int]$watch.Elapsed.TotalSeconds)
         if(!(Test-Path $ready)){
             Write-Output ("OBSERVED ready marker missing; UI exited="+$ui.HasExited+"; relay listeners="+@(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue).Count+"; test peer listeners="+@(Get-NetTCPConnection -LocalPort 18991 -State Listen -ErrorAction SilentlyContinue).Count)
             if(!$ui.HasExited){$ui.Kill();$null=$ui.WaitForExit(10000)}

@@ -1,7 +1,7 @@
-name: RC5 nested VLESS exact failure phase and independent control
+name: RC5 original VM-only Connect with simultaneous independent guest HTTPS, DNS and transfer evidence
 on:
   push:
-    branches: [dot/rc5-win11-audit-1229]
+    branches: [codex/rc5-timeout-observe-1231]
     paths: [.github/workflows/dot-rc5-vless-stage.yml]
 permissions:
   contents: read
@@ -18,9 +18,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
-        with:
-          dotnet-version: '10.0.x'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: SecureTunnel-Windows-x64-DEVELOPMENT-Setup
@@ -33,6 +30,9 @@ jobs:
           path: dot-setup
           github-token: ${{ github.token }}
           run-id: 52281900014
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
       - name: Verify published installer and record synthetic VLESS stage IDs
         shell: powershell
         run: |
