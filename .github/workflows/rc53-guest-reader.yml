@@ -1,4 +1,4 @@
-name: Verify Windows 11 independent path with terminal capture readback
+name: Verify Windows 11 guest reconnect and DNS loss with terminal capture readback
 on:
   push:
     branches: [codex/rc53-vless-evidence-1231]
@@ -7,11 +7,11 @@ permissions:
   actions: read
 jobs:
   verify:
-    if: contains(github.event.head_commit.message, '[readback]')
+    if: contains(github.event.head_commit.message, '[fixture-readback]')
     strategy:
       fail-fast: false
       matrix:
-        scenario: [independent]
+        scenario: [original]
     runs-on: windows-2025
     timeout-minutes: 125
     env:
