@@ -108,7 +108,30 @@ jobs:
           $ErrorActionPreference='Stop'
           $dir=Join-Path $env:RUNNER_TEMP 'rc53-pair'
           if(!(Test-Path "$dir\sibling.json")){throw 'Missing public record'}
-          $proc=Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList @('-B','scripts/rc53-pair.py') -PassThru -RedirectStandardOutput "$dir\stdout" -RedirectStandardError "$dir\stderr" -RedirectStandardInput "$dir\wheel.txt"
+          # Own the process and its exit handle until shutdown. Do not
+          # infer a nonzero exit from an absent Start-Process exit code.
+          $info=[Diagnostics.ProcessStartInfo]::new()
+          $info.FileName=(Get-Command python.exe).Source
+          $info.Arguments='-B scripts/rc53-pair.py'
+          $info.UseShellExecute=$false
+          $info.CreateNoWindow=$true
+          $info.RedirectStandardInput=$true
+          $info.RedirectStandardOutput=$true
+          $info.RedirectStandardError=$true
+          $proc=[Diagnostics.Process]::Start($info)
+          $null=$proc.Handle
+          $proc.StandardInput.Close()
+          $dropOut=$proc.StandardOutput.ReadToEndAsync()
+          $dropErr=$proc.StandardError.ReadToEndAsync()
+          function Assert-EndpointStopped {
+            $ack=Test-Path "$dir\done"
+            Write-Host ("OBSERVED lab process exit="+$proc.ExitCode+" shutdown acknowledged="+$ack)
+            if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"));throw 'Test transport failed'}
+            if(!$ack -or $null -eq $proc.ExitCode -or $proc.ExitCode -ne 0){throw 'Test shutdown failed'}
+            if([int](Get-Content "$dir\done") -lt 2){throw 'No VLESS samples'}
+            Write-Host ("PASS test process stopped, streams="+(Get-Content "$dir\done"))
+            $proc.Dispose()
+          }
           $proc.Id|Set-Content "$dir\pid"
           for($n=0;$n -lt 110 -and !(Test-Path "$dir\ready");$n++){
             if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"));throw 'Peer not ready'}
@@ -120,9 +143,7 @@ jobs:
           Write-Host 'PASS ephemeral job identities verified'
           if($env:ST_SIDE -eq 'peer'){
             if(!$proc.WaitForExit(4200000)){throw 'Test server deadline'}
-            if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"));throw 'Test server lost'}
-            if(!(Test-Path "$dir\done") -or [int](Get-Content "$dir\done") -lt 2){throw 'No VLESS samples'}
-            Write-Host ("PASS test server stopped, accepted streams="+(Get-Content "$dir\done"))
+            Assert-EndpointStopped
             return
           }
           $ErrorActionPreference='Stop'
@@ -140,7 +161,7 @@ jobs:
           try{.\scripts\guest-e2e.ps1}finally{
             Set-Content -Path "$dir\stop" -Value stop
             if(!$proc.WaitForExit(22000)){throw 'Could not stop test connection'}
-            if($proc.ExitCode -ne 0 -or !(Test-Path "$dir\done")){throw 'Lost test connection'}
+            Assert-EndpointStopped
           }
       - name: Release ephemeral test resources
         if: always()

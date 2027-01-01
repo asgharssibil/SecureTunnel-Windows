@@ -232,6 +232,13 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                 if($paired){
                     if($m.SameNAT -or !$m.Peer -or !$m.Mapped){throw 'STCHECK-EXPOSED'}
                     Write-Output 'PASS direct guest and server-only HTTPS traces matched the external peer and differed from host'
+                    Invoke-Command -Session $session -ScriptBlock {
+                        $ErrorActionPreference='Stop'
+                        Clear-DnsClientCache
+                        $answers=Resolve-DnsName example.net. -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue
+                        if(!($answers|Where-Object IPAddress)){throw 'STCHECK-SYSTEM-DNS'}
+                        Write-Output 'PASS fresh default system DNS without resolver override'
+                    }
                 }
                 if($m.SameNAT){Write-Output 'BLOCKED both peers have the same upstream public NAT, no distinct public exit test'}
                 Invoke-Command -Session $session -ScriptBlock {
@@ -251,7 +258,10 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                     }
                 }
                 Confirm-Host
-                if($tracking){DnsPhase "active-$mode" 12}
+                if($tracking){
+                    $seconds=if($paired -and $mode -eq 'first'){150}else{12}
+                    DnsPhase "active-$mode" $seconds
+                }
                 if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
                 if(($external -or !$nested) -and $mode -eq 'reconnect'){
                     # Terminate only the verified disposable test relay, never the host NIC.
@@ -267,10 +277,15 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                             if($LASTEXITCODE -notin 20,31,41,42){throw 'STCHECK-LOSS-HTTPS'}
                             Clear-DnsClientCache
                             if(Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress){throw 'STCHECK-LOSS-DNS'}
+                            Clear-DnsClientCache
+                            if(Resolve-DnsName example.net. -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress){throw 'STCHECK-LOSS-SYSTEM-DNS'}
                         }
                     }
                     Write-Output 'PASS 3 uncached DNS and independent HTTPS attempts offline after abrupt relay failure'
-                    if($tracking){DnsPhase 'relay-lost' 12}
+                    if($tracking){
+                        $seconds=if($paired){90}else{12}
+                        DnsPhase 'relay-lost' $seconds
+                    }
                 }
                 Set-Content -LiteralPath $stop -Value done
             }
