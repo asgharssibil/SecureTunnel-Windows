@@ -274,6 +274,18 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                 }
                 if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
                 if(($external -or !$nested) -and $mode -eq 'reconnect'){
+                    if($external){
+                        # Immediately warm both tested names. Clearing the
+                        # Windows DNS cache alone does not clear a TUN resolver.
+                        Invoke-Command -Session $session -ScriptBlock {
+                            $ErrorActionPreference='Stop'
+                            Clear-DnsClientCache
+                            if(!(Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)){throw 'STCHECK-WARM-EXPLICIT'}
+                            Clear-DnsClientCache
+                            if(!(Resolve-DnsName example.net. -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)){throw 'STCHECK-WARM-DEFAULT'}
+                            Write-Output 'PASS explicit and system DNS freshly answered immediately before relay loss'
+                        }
+                    }
                     # Terminate only the verified disposable test relay, never the host NIC.
                     $live=@(Get-Process SecureTunnel.Relay -ErrorAction Stop)
                     if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $live.Count -ne 1 -or $live[0].Path -ne "$root\SecureTunnel.Relay.exe"){throw 'STCHECK-IDENTITY'}
@@ -282,16 +294,25 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                     Write-Output 'OBSERVED terminated active VLESS relay before UI disconnect'
                     Invoke-Command -Session $session -ScriptBlock {
                         $ErrorActionPreference='Stop'
+                        $bad=$false
+                        $freshNames=@('example.org.','www.example.com.','www.example.net.')
                         foreach($n in 1..3){
+                            Clear-DnsClientCache
+                            $warm=[bool](Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)
                             $null=& C:\Windows\Temp\independent.exe C:\Windows\Temp\mozilla.pem direct
-                            if($LASTEXITCODE -notin 20,31,41,42){throw 'STCHECK-LOSS-HTTPS'}
+                            $httpBlocked=$LASTEXITCODE -in 20,31,41,42
                             Clear-DnsClientCache
-                            if(Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress){throw 'STCHECK-LOSS-DNS'}
+                            $system=[bool](Resolve-DnsName example.net. -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)
                             Clear-DnsClientCache
-                            if(Resolve-DnsName example.net. -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress){throw 'STCHECK-LOSS-SYSTEM-DNS'}
+                            $cold=[bool](Resolve-DnsName $freshNames[$n-1] -Server 1.1.1.1 -Type A -TcpOnly -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)
+                            Clear-DnsClientCache
+                            $again=[bool](Resolve-DnsName example.com. -Server 1.1.1.1 -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)
+                            Write-Output "OBSERVED after abrupt loss sample=$n HTTPSblocked=$httpBlocked warmDNS=$warm systemDNS=$system freshTCPDNS=$cold repeatDNS=$again"
+                            if(!$httpBlocked -or $warm -or $system -or $cold -or $again){$bad=$true}
                         }
+                        if($bad){throw 'STCHECK-LOSS-TRAFFIC'}
                     }
-                    Write-Output 'PASS 3 uncached DNS and independent HTTPS attempts offline after abrupt relay failure'
+                    Write-Output 'PASS all three independent HTTPS, warm and fresh DNS rounds offline after abrupt relay failure'
                     if($tracking){
                         $seconds=if($paired){90}else{12}
                         DnsPhase 'relay-lost' $seconds
