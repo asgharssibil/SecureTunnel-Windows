@@ -169,6 +169,7 @@ async def serve(ep, expected, proc, hello):
                 reply = stream.send()
                 await reply.write_all(b"ok")
                 await reply.finish()
+                put("ack", "sample")
                 if command == b"Q":
                     await asyncio.sleep(.5)
                     return
@@ -253,6 +254,7 @@ async def client(ep, address, host_ip):
                 put("phase", stage)
             if await call(conn, b"P", 16) != b"ok":
                 raise ValueError()
+            put("ack", "sample")
             await asyncio.sleep(3)
         if await call(conn, b"Q", 16) != b"ok":
             raise ValueError()
@@ -318,7 +320,7 @@ async def main():
             await client(ep, iroh.EndpointAddr(expected, other["relay"], []), public_ip)
         put("done", str(streams))
     except Exception as error:
-        put("blocked", stage+" "+type(error).__name__)
+        put("blocked", stage+" "+type(error).__name__+" streams="+str(streams))
         raise
     finally:
         if proc is not None:
@@ -331,5 +333,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(asyncio.wait_for(main(), 70*60))
     except Exception as error:
-        put("blocked", stage+" "+type(error).__name__)
+        put("blocked", stage+" "+type(error).__name__+" streams="+str(streams))
         sys.exit(2)

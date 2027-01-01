@@ -1,4 +1,4 @@
-name: RC5.3 stock and fixed packages with separate VLESS exits
+name: RC5.3 isolated exit retest for guest diagnostic fix
 on:
   push:
     branches: [codex/rc53-vless-evidence-1231]
@@ -7,12 +7,12 @@ permissions:
   actions: read
 jobs:
   isolated:
-    if: contains(github.event.head_commit.message, '[monitor]')
+    if: contains(github.event.head_commit.message, '[fixed-monitor]')
     strategy:
       fail-fast: false
       matrix:
         side: [guest, peer]
-        package: [stock, fixed]
+        package: [fixed]
     runs-on: ${{ matrix.side == 'guest' && 'windows-2025' || 'windows-2022' }}
     timeout-minutes: 77
     env:
@@ -149,7 +149,15 @@ jobs:
           if(!(Test-Path "$dir\ready")){throw 'Test connection unavailable'}
           Write-Host 'PASS ephemeral job identities verified'
           if($env:ST_SIDE -eq 'peer'){
-            if(!$proc.WaitForExit(4200000)){throw 'Test server deadline'}
+            $deadline=[DateTime]::UtcNow.AddMinutes(68)
+            while(!$proc.WaitForExit(10000)){
+              if([DateTime]::UtcNow -gt $deadline){throw 'Test server deadline'}
+              $last=(Get-Item "$dir\ready").LastWriteTimeUtc
+              if(Test-Path "$dir\ack"){$last=(Get-Item "$dir\ack").LastWriteTimeUtc}
+              if(([DateTime]::UtcNow-$last).TotalSeconds -gt 90){
+                throw 'BLOCKED independent test client no longer acknowledged'
+              }
+            }
             Assert-EndpointStopped
             return
           }
