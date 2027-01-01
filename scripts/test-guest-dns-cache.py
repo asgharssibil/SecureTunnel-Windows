@@ -84,7 +84,7 @@ def check(disabled):
             "dns": {"servers": [{"type": "tcp", "tag": "protected", "server": HOST,
                                  "server_port": listener.getsockname()[1], "detour": "relay"}],
                     "final": "protected", "disable_cache": disabled},
-            "outbounds": [{"type": "direct", "tag": "relay"}],
+            "outbounds": [{"type": "direct", "tag": "relay", "inet4_bind_address": HOST}],
             "route": {"rules": [{"action": "hijack-dns"}], "final": "relay"},
         }
         proc = subprocess.Popen([ENGINE, "run", "-c", "stdin"], stdin=subprocess.PIPE)
@@ -112,6 +112,7 @@ def check(disabled):
                 raise RuntimeError("Unexpected resolver behavior")
         finally:
             closed.set()
+            responder.join(2)
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=5)
