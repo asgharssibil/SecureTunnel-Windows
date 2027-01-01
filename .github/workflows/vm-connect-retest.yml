@@ -7,11 +7,12 @@ permissions:
   actions: read
 jobs:
   verify:
+    if: github.run_attempt == 1 && github.event.before == '434e055e6468aab7e8fa0396342c3c985ca6d92d' && startsWith(github.event.head_commit.message, 'Measure isolated RC5.3 public VLESS egress once')
     strategy:
       fail-fast: false
       matrix:
-        scenario: [direct, original, independent]
-    runs-on: ${{ contains(fromJSON('["direct","stall"]'), matrix.scenario) && 'windows-2022' || 'windows-2025' }}
+        scenario: [public]
+    runs-on: windows-2022
     timeout-minutes: 125
     env:
       GUEST_RELEASE: '11'
@@ -62,4 +63,27 @@ jobs:
           Write-Host 'PASS independent TLS host control with separate Mozilla roots'
           python -B scripts/rc5-test-pcap.py
           if($LASTEXITCODE){throw 'Capture parser self-test failed'}
-          if($env:ST_LAB_MODE -eq 'direct'){./scripts/guest-e2e.ps1}else{./scripts/powerlab.ps1}
+      - name: One authorized VLESS connection with no profile or address output
+        env:
+          DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
+          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
+          $ProgressPreference='SilentlyContinue'
+          $protected=$env:DOT_RC2_REAL_PROFILE
+          Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
+          if([string]::IsNullOrWhiteSpace($protected)){throw 'BLOCKED no protected test input'}
+          try{
+            & .\scripts\guest-e2e.ps1 *>&1 | ForEach-Object {
+              $v=[string]$_
+              if($v -match '^(PASS (original unattended|independent Hyper-V|guest offline|separate standard|disposed test|signed Microsoft|installed Windows)|Windows guest build |EVIDENCE selected interface|CONTROL host labelled|DETAIL [a-z-]+ mode=|TOTAL generator mode=|PUBLIC |BLOCKED no guest capture|EVIDENCE uplink frames|EVIDENCE guest plaintext|PASS zero guest markers|FAIL guest traffic|BLOCKED incomplete outgoing)'){
+                Write-Host $v
+              }
+            }
+          }catch{
+            if($_.Exception.Message -match '^STCHECK-[A-Z-]+$'){Write-Host ('PUBLIC '+$_.Exception.Message)}
+            Write-Host ('PUBLIC check stopped at line '+$_.InvocationInfo.ScriptLineNumber+' class='+$_.Exception.GetType().Name)
+            throw 'Public VLESS test incomplete'
+          }finally{$protected=$null}

@@ -163,6 +163,10 @@ try {
         Write-Output 'PASS recovered after interrupted owner process and verified guest'
         return
     }
+    if($env:ST_LAB_MODE -eq 'public'){
+        . (Join-Path $PSScriptRoot 'measure-public.ps1')
+        return
+    }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
     $dnsPeer=Start-Tool $fixture 'dns' $work
     # Keep a listener open behind the VM ACL so the negative test cannot

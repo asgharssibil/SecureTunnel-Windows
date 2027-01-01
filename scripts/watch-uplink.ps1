@@ -1,7 +1,10 @@
-if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !(Test-Path C:\STPower\dot-setup\fixture.exe)){throw 'Disposable lab only'}
+if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or !(Test-Path .\dot-setup\fixture.exe)){throw 'Disposable lab only'}
     . (Join-Path $PSScriptRoot 'rc5-nic.ps1')
     $component=Get-WitnessComponent
     $stunTarget='10.243.18.1' # UDP marker target on the lab switch only
+    if(!$nested){
+        $stunTarget=(Resolve-DnsName 'stun.cloudflare.com' -Type A -ErrorAction Stop|Where-Object IPAddress|Select-Object -First 1).IPAddress
+    }
     if(!$stunTarget){throw 'BLOCKED no numeric STUN target'}
     # All traffic on the verified component, including non-DNS traffic.
     # Guest requests carry random nonsensitive labels so host controls cannot be mistaken for leaks.
@@ -147,8 +150,16 @@ while((Get-Date) -lt $until){
         Stop-LabWriters
         Pkt @('stop')
         if((Get-WitnessComponent) -ne $component){throw 'STCHECK-UPLINK'}
-        Pkt @('etl2pcap',$cap,'--out','C:\STPower\uplink.pcapng')
-        Set-Content -Value $tag -Encoding ASCII -Path C:\STPower\capture-token.txt
+        if($nested){
+            Pkt @('etl2pcap',$cap,'--out','C:\STPower\uplink.pcapng')
+            Set-Content -Value $tag -Encoding ASCII -Path C:\STPower\capture-token.txt
+        }else{
+            Pkt @('etl2pcap',$cap,'--out',$pcap)
+            & python.exe -B scripts/rc5-witness.py $pcap $tag
+            if($LASTEXITCODE -eq 1){throw 'STCHECK-LEAK'}
+            if($LASTEXITCODE){throw 'STCHECK-CONTROLS'}
+            Remove-Item -LiteralPath $cap,$pcap -Force
+        }
     }
         Pkt @('filter','remove')
         Pkt @('filter','add','FullV4','-d','IPv4')
