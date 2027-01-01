@@ -1,0 +1,20 @@
+name: RC5.3 VM diagnostic protocol
+on:
+  push:
+    branches: [codex/rc53-vless-evidence-1231]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: contains(github.event.head_commit.message, '[diagnostic]')
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inspect the PowerShell result path with deterministic local responses
+        shell: powershell
+        run: |
+          .\scripts\test-guest-deadlines.ps1
+          .\scripts\rc53-probe-report.ps1
