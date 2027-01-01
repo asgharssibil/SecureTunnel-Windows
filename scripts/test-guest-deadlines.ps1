@@ -91,3 +91,8 @@ if($sum -gt 420 -or !$src.Contains('[long]420000') -or !$src.Contains('Start-Sta
     throw 'Inconsistent connection deadlines'
 }
 Write-Output 'PASS all connection stages fit the UI and helper deadlines'
+
+# Simulate delayed pipe completion in the disposable Windows CI job only.
+if($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:RUNNER_OS -eq 'Windows'){
+    & (Join-Path $PSScriptRoot 'test-guest-probe-streams.ps1')
+}

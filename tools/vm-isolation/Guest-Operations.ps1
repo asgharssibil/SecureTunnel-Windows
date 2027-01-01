@@ -166,13 +166,21 @@ function Test-GuestExit([int]$Tries){
             if(!$global:stWorker -or $global:stWorker.HasExited){throw 'Guest offline'}
             $stamp=Join-Path $dir ($owner+'.probe')
             if([IO.File]::ReadAllText((Join-Path $dir 'pending.run')) -cne $owner){throw 'Stale connection'}
+            # Process termination and redirected stream EOF are separate
+            # events. Share the existing attempt deadline across both. A
+            # late pipe completion must never bypass exit/response checks.
+            $watch=[Diagnostics.Stopwatch]::StartNew()
             $c=[Diagnostics.Process]::Start($v)
             try{
                 [IO.File]::WriteAllText($stamp,("$($c.Id) "+$c.StartTime.ToUniversalTime().Ticks))
                 $output=$c.StandardOutput.ReadToEndAsync()
                 $err=$c.StandardError.ReadToEndAsync()
-                if(!$c.WaitForExit(9500)){return 'timeout'}
-                if(!$err.Wait(500) -or !$output.Wait(500)){return 'timeout'}
+                $left=9500-$watch.ElapsedMilliseconds
+                if($left -le 0 -or !$c.WaitForExit([int]$left)){return 'timeout'}
+                $left=9500-$watch.ElapsedMilliseconds
+                $reads=[Threading.Tasks.Task[]]@($output,$err)
+                if($left -le 0 -or ![Threading.Tasks.Task]::WaitAll($reads,[int]$left)){return 'timeout'}
+                if($watch.ElapsedMilliseconds -ge 9500){return 'timeout'}
                 $detail=$err.Result
                 if($c.ExitCode -eq 0){return ($detail+' '+$output.Result)}
                 if($detail -match 'certificate|roots' -or $i -eq $tries-1){return $detail}
