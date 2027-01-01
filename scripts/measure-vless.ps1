@@ -1,7 +1,23 @@
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner required'}
     $external=Test-Path .\test-peer.dpapi
     $addr='10.77.0.1'
-    if($external){
+    $peerPort=18992
+    $paired=$env:ST_LAB_MODE -eq 'paired'
+    if($paired){
+        $external=$true
+        $peerPort=18995
+        $link=Join-Path $env:RUNNER_TEMP 'rc53-pair'
+        $file=Join-Path $link 'control.dpapi'
+        $data=ConvertTo-SecureString (Get-Content -LiteralPath $file -Raw).Trim()
+        Remove-Item -LiteralPath $file -Force
+        $pub,$uuid,$remoteIP=([pscredential]::new('lab',$data)).GetNetworkCredential().Password.Split(' ')
+        $data=$null
+        if(!$pub -or !$uuid -or !$remoteIP -or (($base -split '\|') -contains "ip=$remoteIP")){throw 'STCHECK-SHARED'}
+        Set-Content -Path (Join-Path $link 'activate') -Value start
+        for($tries=0;$tries -lt 40 -and !(Test-Path "$link\listening");$tries++){Start-Sleep -Milliseconds 500}
+        if(!(Test-Path "$link\listening")){throw 'STCHECK-SOCKET'}
+        Write-Output 'PASS other test computer has a different baseline public IPv4'
+    }elseif($external){
         $addr='10.243.18.1'
         $data=ConvertTo-SecureString (Get-Content 'C:\STPower\test-peer.dpapi' -Raw).Trim()
         Remove-Item 'C:\STPower\test-peer.dpapi'
@@ -16,7 +32,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
               $controlConfig=@{
                   log=@{disabled=$true}
                   inbounds=@(@{type='socks';tag='probe';listen='127.0.0.1';listen_port=$controlPort})
-                  outbounds=@(@{type='vless';tag='test';server=$addr;server_port=18992;uuid=$uuid;tls=@{enabled=$true;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}})
+                  outbounds=@(@{type='vless';tag='test';server=$addr;server_port=$peerPort;uuid=$uuid;tls=@{enabled=$true;server_name='cloudflare-dns.com';utls=@{enabled=$true;fingerprint='chrome'};reality=@{enabled=$true;public_key=$pub;short_id='aabbccdd'}}})
                   route=@{final='test'}
               }
               $controlProc=$null
@@ -50,7 +66,11 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                   $controlConfig=$null;$controlBytes=$null;$trace=$null
               }
     if(!$controlOK -or $peerExit.Count -ne 1){throw 'STCHECK-CONTROL'}
-    $profile="vless://${uuid}@${addr}:18992?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"
+    if($paired){
+        if($peerExit[0] -cne "ip=$remoteIP"){throw 'STCHECK-SERVER-IP'}
+        Write-Output 'PASS Reality control matches the separate VLESS server public IP'
+    }
+    $profile="vless://${uuid}@${addr}:${peerPort}?type=tcp&security=reality&sni=cloudflare-dns.com&fp=chrome&pbk=${pub}&sid=aabbccdd#synthetic-vless"
     foreach($item in 'independent.exe','mozilla.pem'){
         $src=Join-Path '.\dot-setup' $item
         $dest="C:\Windows\Temp\$item"
@@ -188,6 +208,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                     Write-Output ("OBSERVED "+$mode+" seconds="+[int]$watch.Elapsed.TotalSeconds+" "+$state)
                     $last=$state
                 }
+                if($m.HTTPS -and $paired -and ($m.SameNAT -or !$m.Peer)){throw 'STCHECK-PENDING-IP'}
                 if($m.HTTPS -and $pending){$observed=$true}
                 Start-Sleep -Milliseconds 500
             }
@@ -208,6 +229,10 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                     if(!$m.Mapped){throw 'STCHECK-MAPPING'}
                     Write-Output 'PASS external server-only destination returned HTTPS trace with matching IP'
                 }else{Invoke-Command -Session $session -ScriptBlock $testTraffic}
+                if($paired){
+                    if($m.SameNAT -or !$m.Peer -or !$m.Mapped){throw 'STCHECK-EXPOSED'}
+                    Write-Output 'PASS direct guest and server-only HTTPS traces matched the external peer and differed from host'
+                }
                 if($m.SameNAT){Write-Output 'BLOCKED both peers have the same upstream public NAT, no distinct public exit test'}
                 Invoke-Command -Session $session -ScriptBlock {
                     $ErrorActionPreference='Stop'
@@ -270,7 +295,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
     }
     $nested=(Test-Path C:\STPower\dot-setup\fixture.exe)
     $tracking=$false
-    if($nested){
+    if($nested -or $paired){
         try{
             . (Join-Path $PSScriptRoot 'watch-uplink.ps1')
             $tracking=$true
@@ -295,4 +320,5 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
     }finally{
         if($tracking){Finish-Capture}
     }
+    if($paired -and !$tracking){throw 'STCHECK-CAPTURE'}
     Write-Output 'PASS verified reconnect and final fail-closed checks'

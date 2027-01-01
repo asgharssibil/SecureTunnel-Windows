@@ -163,10 +163,6 @@ try {
         Write-Output 'PASS recovered after interrupted owner process and verified guest'
         return
     }
-    if($env:ST_LAB_MODE -eq 'public'){
-        . (Join-Path $PSScriptRoot 'measure-public.ps1')
-        return
-    }
     . (Join-Path $PSScriptRoot 'start-fixture.ps1')
     $dnsPeer=Start-Tool $fixture 'dns' $work
     # Keep a listener open behind the VM ACL so the negative test cannot
@@ -218,7 +214,7 @@ try {
         if($dns|Where-Object {$_.IPAddress -eq '198.18.11.7'}){Write-Output 'PASS DNS A response'}else{Write-Output 'FAIL DNS';$code=1}
         if($code){throw 'Transfer or DNS failed'}
     }
-    if($env:ST_LAB_MODE -eq 'direct'){
+    if($env:ST_LAB_MODE -in 'direct','paired'){
         . (Join-Path $PSScriptRoot 'measure-vless.ps1')
         return
     }

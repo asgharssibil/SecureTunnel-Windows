@@ -1,4 +1,4 @@
-name: RC5.3 pinned Windows 11 VLESS verification
+name: RC5.3 distinct Windows 11 guest and isolated VLESS test server
 on:
   push:
     branches: [codex/rc53-vless-evidence-1231]
@@ -6,18 +6,19 @@ permissions:
   contents: read
   actions: read
 jobs:
-  verify:
-    if: github.run_attempt == 1 && github.event.before == '434e055e6468aab7e8fa0396342c3c985ca6d92d' && startsWith(github.event.head_commit.message, 'Measure isolated RC5.3 public VLESS egress once')
+  isolated:
+    if: contains(github.event.head_commit.message, '[two-hosts]')
     strategy:
       fail-fast: false
       matrix:
-        scenario: [public]
-    runs-on: windows-2022
-    timeout-minutes: 125
+        side: [guest, peer]
+    runs-on: ${{ matrix.side == 'guest' && 'windows-2025' || 'windows-2022' }}
+    timeout-minutes: 77
     env:
+      ST_SIDE: ${{ matrix.side }}
+      ST_LAB_MODE: paired
       GUEST_RELEASE: '11'
       WINDOWS_ONLY: '0'
-      ST_LAB_MODE: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -28,62 +29,129 @@ jobs:
           path: dot-setup
           github-token: ${{ github.token }}
           run-id: 52962475673
+      - name: Validate installer and prepare isolated test endpoints
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable GitHub jobs only'}
+          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
+          if((Get-FileHash $setup.FullName).Hash -ne '2bc0e0fe54d2ad260a2d8a75e0fcacb92a7ab9690388ec9a8849cba17e288861'){throw 'Unexpected installer'}
+          Write-Host ("PASS exact installer "+(Get-FileHash $setup.FullName).Hash)
+          foreach($script in Get-ChildItem scripts -Filter *.ps1){
+            $t=$null;$e=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$t,[ref]$e)
+            if($e.Count){$e|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
+          }
+          python -B scripts/rc5-test-pcap.py
+          if($LASTEXITCODE){throw 'Capture calibration failed'}
+          python -B scripts/test-private-path.py
+          if($LASTEXITCODE){throw 'Path calibration failed'}
+          $dir=Join-Path $env:RUNNER_TEMP 'rc53-pair'
+          New-Item -ItemType Directory -Path $dir|Out-Null
+          'iroh==2.0.0 --hash=sha256:91c3bd322c344b1b348243749bbee4345cbd1c34d8638936647774b10bc80fe2' | Set-Content -Encoding ASCII "$dir\wheel.txt"
+          python -m pip install --only-binary :all: --disable-pip-version-check --no-deps --require-hashes -r "$dir\wheel.txt"
+          if($LASTEXITCODE){throw 'Test library verification failed'}
+          python -c "import iroh;print('PASS isolated link library')"
+          if($LASTEXITCODE){throw 'Test library unavailable'}
+          if($env:ST_SIDE -eq 'peer'){
+            if(Test-Path "$env:ProgramFiles\SecureTunnel Development"){throw 'Unexpected installation'}
+            $p=Start-Process $setup.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
+            if($p.ExitCode){throw 'Test server installation failed'}
+            if(!(Resolve-DnsName example.com. -DnsOnly -Type A -TcpOnly -Server 1.1.1.1 -QuickTimeout -ErrorAction SilentlyContinue|Where-Object IPAddress)){throw 'BLOCKED public DNS on separate computer'}
+            Write-Host 'PASS independent public DNS positive control on test server'
+          }
+          $proc=Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList @('-B','scripts/rc53-pair.py') -PassThru -RedirectStandardOutput "$dir\stdout" -RedirectStandardError "$dir\stderr" -RedirectStandardInput "$dir\wheel.txt"
+          $proc.Id|Set-Content "$dir\pid"
+          for($n=0;$n -lt 90 -and !$proc.HasExited -and !(Test-Path "$dir\public.json");$n++){Start-Sleep 1}
+          if(!(Test-Path "$dir\public.json")){
+            if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"))}
+            throw 'Test endpoint unavailable'
+          }
+      - name: Exchange only the one-use public identity and developer relay URL
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc53-id-${{ matrix.side }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rc53-pair/public.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Authenticate sibling job of the same run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir=Join-Path $env:RUNNER_TEMP 'rc53-pair'
+          $other=if($env:ST_SIDE -eq 'peer'){'guest'}else{'peer'}
+          $name="rc53-id-$other-$env:GITHUB_RUN_ATTEMPT"
+          $end=(Get-Date).AddMinutes(4)
+          do {
+            $items=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts" | ConvertFrom-Json
+            $hit=@($items.artifacts|Where-Object {$_.name -ceq $name -and !$_.expired})
+            if($hit.Count -eq 1){break}
+            Start-Sleep 5
+          }while((Get-Date) -lt $end)
+          if($hit.Count -ne 1){throw 'Sibling unavailable'}
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name $name --dir "$dir\other"
+          if($LASTEXITCODE){throw 'Missing sibling public identity'}
+          Move-Item "$dir\other\public.json" "$dir\sibling.json"
+          for($n=0;$n -lt 110 -and !(Test-Path "$dir\ready");$n++){
+            if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"));throw 'Peer not ready'}
+            Start-Sleep 1
+          }
+          if(!(Test-Path "$dir\ready")){throw 'Test connection unavailable'}
+          Write-Host 'PASS ephemeral job identities verified'
+      - name: Hold the fixed test peer until the guest disconnects
+        if: matrix.side == 'peer'
+        shell: powershell
+        run: |
+          $dir=Join-Path $env:RUNNER_TEMP 'rc53-pair'
+          $proc=Get-Process -Id ([int](Get-Content "$dir\pid"))
+          if(!$proc.WaitForExit(4200000)){throw 'Test server deadline'}
+          if(Test-Path "$dir\blocked"){Write-Host ("BLOCKED "+(Get-Content "$dir\blocked"));throw 'Test server lost'}
+          if(!(Test-Path "$dir\done") -or [int](Get-Content "$dir\done") -lt 2){throw 'No VLESS samples'}
+          Write-Host ("PASS test server stopped, accepted streams="+(Get-Content "$dir\done"))
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: matrix.side == 'guest'
         with:
           name: isolated-test-peer
           path: dot-setup
           github-token: ${{ github.token }}
           run-id: 52962475673
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        if: matrix.side == 'guest'
         with:
           dotnet-version: '10.0.x'
-      - name: Exercise pinned installer and record only sanitized measurements
-        shell: powershell
-        run: |
-          $ErrorActionPreference='Stop'
-          $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
-          $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
-          $ProgressPreference = 'SilentlyContinue'
-          $setup=Get-Item .\dot-setup\SecureTunnel-Windows-x64-DEVELOPMENT-Setup.exe
-          if((Get-FileHash $setup.FullName).Hash -ne '2bc0e0fe54d2ad260a2d8a75e0fcacb92a7ab9690388ec9a8849cba17e288861'){throw 'Unexpected installer'}
-          Write-Host ("PASS exact installer "+(Get-FileHash $setup.FullName).Hash)
-          foreach($script in Get-ChildItem scripts -Filter *.ps1){
-            $tokens=$null; $errors=$null
-            $null=[System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
-            if($errors.Count){$errors|ForEach-Object{Write-Host $_.Message};throw 'Harness syntax error'}
-          }
-          # This observer has no application imports, service IPC, proxy, or TUN binding.
-          $env:CGO_ENABLED='0'
-          go build -trimpath -o .\dot-setup\independent.exe .\scripts\independent.go
-          if($LASTEXITCODE){throw 'Observer build failed'}
-          python -c "import shutil; from pip._vendor import certifi; shutil.copyfile(certifi.where(), 'dot-setup/mozilla.pem')"
-          if($LASTEXITCODE){throw 'Independent CA bundle unavailable'}
-          $sample=& .\dot-setup\independent.exe .\dot-setup\mozilla.pem direct
-          if($LASTEXITCODE -or $sample -notmatch '^ip=[0-9.]+$'){throw 'Observer failed its host positive control'}
-          Write-Host 'PASS independent TLS host control with separate Mozilla roots'
-          python -B scripts/rc5-test-pcap.py
-          if($LASTEXITCODE){throw 'Capture parser self-test failed'}
-      - name: One authorized VLESS connection with no profile or address output
-        env:
-          DOT_RC2_REAL_PROFILE: ${{ secrets.DOT_RC2_REAL_PROFILE }}
+      - name: WPF connect, independent TLS and DNS, disconnect, reconnect and abrupt loss
+        if: matrix.side == 'guest'
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $env:PSModulePath = "${env:ProgramFiles}\WindowsPowerShell\Modules;${env:SystemRoot}\System32\WindowsPowerShell\v1.0\Modules"
           $PSDefaultParameterValues['Invoke-WebRequest:UseBasicParsing'] = $true
           $ProgressPreference='SilentlyContinue'
-          $protected=$env:DOT_RC2_REAL_PROFILE
-          Remove-Item Env:DOT_RC2_REAL_PROFILE -ErrorAction SilentlyContinue
-          if([string]::IsNullOrWhiteSpace($protected)){throw 'BLOCKED no protected test input'}
-          try{
-            & .\scripts\guest-e2e.ps1 *>&1 | ForEach-Object {
-              $v=[string]$_
-              if($v -match '^(PASS (original unattended|independent Hyper-V|guest offline|separate standard|disposed test|signed Microsoft|installed Windows)|Windows guest build |EVIDENCE selected interface|CONTROL host labelled|DETAIL [a-z-]+ mode=|TOTAL generator mode=|PUBLIC |BLOCKED no guest capture|EVIDENCE uplink frames|EVIDENCE guest plaintext|PASS zero guest markers|FAIL guest traffic|BLOCKED incomplete outgoing)'){
-                Write-Host $v
-              }
+          $env:CGO_ENABLED='0'
+          go build -trimpath -o .\dot-setup\independent.exe .\scripts\independent.go
+          if($LASTEXITCODE){throw 'Observer build failed'}
+          python -c "import shutil; from pip._vendor import certifi; shutil.copyfile(certifi.where(), 'dot-setup/mozilla.pem')"
+          if($LASTEXITCODE){throw 'Independent CA bundle unavailable'}
+          $sample=& .\dot-setup\independent.exe .\dot-setup\mozilla.pem direct
+          if($LASTEXITCODE -or $sample -notmatch '^ip=[0-9.]+$'){throw 'No host control'}
+          Write-Host 'PASS independent host TLS'
+          .\scripts\guest-e2e.ps1
+      - name: Release ephemeral test resources
+        if: always()
+        shell: powershell
+        run: |
+          $dir=Join-Path $env:RUNNER_TEMP 'rc53-pair'
+          if(Test-Path "$dir\pid"){
+            Set-Content -Path "$dir\stop" -Value stop
+            $proc=Get-Process -Id ([int](Get-Content "$dir\pid")) -ErrorAction SilentlyContinue
+            if($proc -and $proc.ProcessName -eq 'python'){
+              if(!$proc.WaitForExit(15000)){$proc.Kill();$proc.WaitForExit()}
             }
-          }catch{
-            if($_.Exception.Message -match '^STCHECK-[A-Z-]+$'){Write-Host ('PUBLIC '+$_.Exception.Message)}
-            Write-Host ('PUBLIC check stopped at line '+$_.InvocationInfo.ScriptLineNumber+' class='+$_.Exception.GetType().Name)
-            throw 'Public VLESS test incomplete'
-          }finally{$protected=$null}
+            if(Test-Path "$dir\blocked"){Write-Host ("OBSERVED test transport "+(Get-Content "$dir\blocked"))}
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          if($env:ST_SIDE -eq 'peer' -and (Test-Path "$env:ProgramFiles\SecureTunnel Development\unins000.exe")){
+            $p=Start-Process "$env:ProgramFiles\SecureTunnel Development\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+            if($p.ExitCode){throw 'Test server cleanup failed'}
+          }
