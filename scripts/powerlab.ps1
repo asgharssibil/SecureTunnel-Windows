@@ -344,50 +344,63 @@ try{
         Register-ScheduledTask -TaskName 'STDotNestedNetwork' -Action $action -Principal $principal -Settings $settings|Out-Null
         Start-ScheduledTask -TaskName 'STDotNestedNetwork'
     }
-    # Keep polling INSIDE the lab. Only an explicit existing terminal file
-    # ends the wait, never an empty/deserialized output property.
+    # Use short, read-only PS Direct calls. Do not race the interactive
+    # log writer. Only consume its log after the atomic terminal marker.
+    $limit=(Get-Date).AddMinutes(95)
+    $first=(Get-Date)
+    $finished=$false
+    $lastState=''
+    $tries=0
     try {
-    Invoke-Command -Session $session -ScriptBlock {
-        $ErrorActionPreference='Stop'
-        $runStarted=Get-Date
-        $limit=$runStarted.AddMinutes(95)
-        $reported=0
-        $finished=$false
-        $lastState=''
         while((Get-Date) -lt $limit){
-            $task=Get-ScheduledTask -TaskName 'STDotNestedNetwork'
-            $state=[string]$task.State
-            if($state -ne $lastState){
-                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
-                Write-Host ("OBSERVED interactive task state="+$state+" last result="+$info.LastTaskResult)
-                $lastState=$state
-            }
-            if(Test-Path -LiteralPath 'C:\STPower\interactive-safe.log'){
-                $lines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
-                if($lines.Count -gt $reported){
-                    $lines|Select-Object -Skip $reported|ForEach-Object{Write-Host $_}
-                    $reported=$lines.Count
+            try {
+                if($session.State -ne 'Opened'){
+                    if($session){Remove-PSSession $session -ErrorAction SilentlyContinue}
+                    Open-Guest
                 }
+                $row=Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock {
+                    $ErrorActionPreference='Stop'
+                    $task=Get-ScheduledTask -TaskName 'STDotNestedNetwork'
+                    $path='C:\STPower\interactive-result.txt'
+                    $result='waiting'
+                    if(Test-Path -LiteralPath $path){$result=[IO.File]::ReadAllText($path).Trim()}
+                    [pscustomobject]@{Phase=[string]$task.State;Verdict=$result}
+                }
+                $tries=0
+            }catch{
+                $tries++
+                Write-Output ("OBSERVED lab polling exception "+$_.Exception.GetType().Name)
+                if($tries -gt 3){throw}
+                Start-Sleep -Seconds 5
+                continue
             }
-            if(Test-Path -LiteralPath 'C:\STPower\interactive-result.txt'){
-                $code=(Get-Content -LiteralPath 'C:\STPower\interactive-result.txt' -Raw).Trim()
-                Write-Host ("OBSERVED explicit harness result file code="+$code)
+            if($row.Phase -ne $lastState){
+                $lastState=$row.Phase
+                Write-Output ("OBSERVED scheduled test state="+$lastState)
+            }
+            if($row.Verdict -ne 'waiting'){
+                $lines=@(Invoke-Command -Session $session -ScriptBlock {
+                    [IO.File]::ReadAllLines('C:\STPower\interactive-safe.log')
+                })
+                foreach($line in $lines){
+                    if($line -match '^(PASS|FAIL|BLOCKED|OBSERVED|EVIDENCE|DETAIL|TOTAL|CONTROL|WPF startup|Service diagnostic:|Windows guest build)'){Write-Output $line}
+                }
+                if($row.Verdict -cne '0'){throw 'Nested interactive harness exited with failure code'}
+                if($lines -notcontains 'PASS verified reconnect and final fail-closed checks'){throw 'No complete connected guest positive control'}
+                Write-Output 'PASS explicit interactive success and terminal marker'
                 $finished=$true
-                if($code -ne '0'){throw 'Nested interactive harness exited with failure code'}
-                $finalLines=@(Get-Content -LiteralPath 'C:\STPower\interactive-safe.log')
-                if($finalLines -notcontains 'PASS verified reconnect and final fail-closed checks'){throw 'No connected guest positive control'}
                 break
             }
-            if($state -ne 'Running' -and ((Get-Date)-$runStarted).TotalSeconds -gt 120){
-                $info=Get-ScheduledTaskInfo -TaskName 'STDotNestedNetwork'
-                Write-Host ("BLOCKED interactive task ended without explicit result file; task code="+$info.LastTaskResult)
+            if($lastState -ne 'Running' -and ((Get-Date)-$first).TotalSeconds -gt 120){
                 throw 'No terminal result from interactive task'
             }
             Start-Sleep 10
         }
         if(!$finished){throw 'Nested interactive harness did not finish in time'}
-    }
-    } finally {
+    }catch{
+        Write-Output ("OBSERVED terminal status readback stopped at line "+$_.InvocationInfo.ScriptLineNumber+" class="+$_.Exception.GetType().Name)
+        throw
+    }finally{
         $capture=Join-Path $work 'nested-private.pcapng'
         try {
             $monitor=Invoke-Command -Session $session -ScriptBlock {

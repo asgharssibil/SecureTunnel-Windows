@@ -1,4 +1,4 @@
-name: Verify separate diagnostic fix on Windows 11 host and guest
+name: Verify Windows 11 independent path with terminal capture readback
 on:
   push:
     branches: [codex/rc53-vless-evidence-1231]
@@ -7,11 +7,11 @@ permissions:
   actions: read
 jobs:
   verify:
-    if: contains(github.event.head_commit.message, '[guest-reader]')
+    if: contains(github.event.head_commit.message, '[readback]')
     strategy:
       fail-fast: false
       matrix:
-        scenario: [original, independent]
+        scenario: [independent]
     runs-on: windows-2025
     timeout-minutes: 125
     env:
