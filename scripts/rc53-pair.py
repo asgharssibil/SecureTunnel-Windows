@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import ssl
 import subprocess
 import sys
@@ -133,14 +134,16 @@ async def answer(stream):
 async def serve(ep, expected, proc, hello):
     global stage
     stage = "accept"
+    put("phase", stage)
     while True:
         incoming = await ep.accept_next()
         accepting = await incoming.accept()
         conn = await accepting.connect()
-        if conn.remote_id() == expected:
+        if conn.remote_id().to_bytes() == expected.to_bytes():
             break
         conn.close(1, b"wrong job")
     stage = "peer-control"
+    put("phase", stage)
     control = await conn.accept_bi()
     rx, tx = control.recv(), control.send()
     if await rx.read_exact(4) != b"test" or proc.poll() is not None:
@@ -149,6 +152,7 @@ async def serve(ep, expected, proc, hello):
     await tx.finish()
     put("ready")
     stage = "peer-samples"
+    put("phase", stage)
     pending = set()
     try:
         while True:
@@ -175,7 +179,7 @@ async def serve(ep, expected, proc, hello):
             item.cancel()
 
 
-def seal_control(payload):
+def seal_control(payload, name='control.dpapi'):
     # Only the signed-in test account may recover the one-use fixture details.
     command = "$ErrorActionPreference='Stop'; $x=[Console]::ReadLine(); ConvertFrom-SecureString (ConvertTo-SecureString $x -AsPlainText -Force)"
     sealed = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
@@ -183,7 +187,7 @@ def seal_control(payload):
                             check=True, timeout=15).stdout.decode("ascii").strip()
     if not re.fullmatch("[0-9a-fA-F]{100,}", sealed):
         raise ValueError()
-    put("control.dpapi", sealed)
+    put(name, sealed)
 
 
 async def call(conn, command, limit):
@@ -197,10 +201,19 @@ async def call(conn, command, limit):
 async def client(ep, address, host_ip):
     global stage
     stage = "pairing"
-    conn = await asyncio.wait_for(ep.connect(address, ALPN), 45)
-    if conn.remote_id() != address.id():
+    put("phase", stage)
+    for n in range(4):
+        try:
+            conn = await asyncio.wait_for(ep.connect(address, ALPN), 18)
+            break
+        except Exception:
+            if n == 3:
+                raise
+            await asyncio.sleep(1)
+    if conn.remote_id().to_bytes() != address.id().to_bytes():
         raise ValueError()
     stage = "distinct-exit"
+    put("phase", stage)
     hello = await call(conn, b"test", 256)
     pub, user, remote = hello.decode("ascii").split(" ")
     if not re.fullmatch("[a-zA-Z0-9_-]{43}", pub) or str(uuid.UUID(user)) != user:
@@ -208,9 +221,11 @@ async def client(ep, address, host_ip):
     if not ipaddress.IPv4Address(remote).is_global or remote == host_ip:
         raise ValueError()
     stage = "seal"
+    put("phase", stage)
     seal_control(hello.decode("ascii"))
     put("ready")
     stage = "wait-for-guest"
+    put("phase", stage)
 
     async def local(reader, writer):
         # Listen only on the host side of the isolated test switch. Reject
@@ -231,9 +246,11 @@ async def client(ep, address, host_ip):
         while not (DIR / "stop").exists():
             if (DIR / "activate").exists() and listener is None:
                 stage = "local-test-socket"
+                put("phase", stage)
                 listener = await asyncio.start_server(local, "10.77.0.1", 18995)
                 put("listening")
                 stage = "active-test"
+                put("phase", stage)
             if await call(conn, b"P", 16) != b"ok":
                 raise ValueError()
             await asyncio.sleep(3)
@@ -251,27 +268,48 @@ async def main():
         raise RuntimeError()
     if ROLE not in ("peer", "guest"):
         raise ValueError()
-    stage = "baseline"
-    public_ip = trace()
+    bootstrap = sys.argv[1:] == ["bootstrap"]
+    stage = "identity"
+    put("phase", stage)
+    if bootstrap:
+        identity = secrets.token_bytes(32)
+        seal_control(identity.hex(), 'identity.dpapi')
+    else:
+        protected = DIR / "identity.dpapi"
+        command = "$ErrorActionPreference='Stop'; $x=ConvertTo-SecureString ([Console]::ReadLine()); [Console]::WriteLine(([pscredential]::new('lab',$x)).GetNetworkCredential().Password)"
+        plain = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                               input=protected.read_bytes()+b"\n", capture_output=True,
+                               check=True, timeout=15).stdout.decode("ascii").strip()
+        protected.unlink()
+        identity = bytes.fromhex(plain)
+        stage = "baseline"
+        put("phase", stage)
+        public_ip = trace()
     stage = "bind"
-    ep = await iroh.Endpoint.bind(iroh.EndpointOptions(alpns=[ALPN] if SERVER else None))
+    put("phase", stage)
+    ep = await iroh.Endpoint.bind(iroh.EndpointOptions(secret_key=identity, alpns=[ALPN] if SERVER else None))
     proc = None
     try:
         stage = "online"
+        put("phase", stage)
         await asyncio.wait_for(ep.online(), 55)
+        if bootstrap:
+            record = {"id": str(ep.id()), "relay": ep.addr().relay_url()}
+            if not record["relay"] or not record["relay"].startswith("https://"):
+                raise ValueError()
+            put("public.json", json.dumps(record))
+            return
+        if str(ep.id()) != json.loads((DIR/"public.json").read_text())["id"]:
+            raise ValueError()
         if SERVER:
             stage = "restricted-peer"
+            put("phase", stage)
             proc, pub, user = create_peer()
             await asyncio.sleep(2)
             if proc.poll() is not None:
                 raise RuntimeError()
-        # Only the public ephemeral identity and the developer relay URL
-        # are exchanged as one-day Actions artifacts. No direct addresses.
-        record = {"id": str(ep.id()), "relay": ep.addr().relay_url()}
-        if not record["relay"] or not record["relay"].startswith("https://"):
-            raise ValueError()
-        put("public.json", json.dumps(record))
         stage = "rendezvous"
+        put("phase", stage)
         other = json.loads(await wait_file("sibling.json", 360))
         expected = iroh.EndpointId.from_string(other["id"])
         if SERVER:
@@ -279,11 +317,14 @@ async def main():
         else:
             await client(ep, iroh.EndpointAddr(expected, other["relay"], []), public_ip)
         put("done", str(streams))
+    except Exception as error:
+        put("blocked", stage+" "+type(error).__name__)
+        raise
     finally:
         if proc is not None:
             proc.terminate()
             proc.wait(timeout=10)
-        await ep.close()
+        await asyncio.wait_for(ep.close(), 10)
 
 
 if __name__ == "__main__":
