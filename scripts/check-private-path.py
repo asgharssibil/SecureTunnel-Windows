@@ -15,7 +15,7 @@ capture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(capture)
 
 
-def inspect(frames):
+def inspect(frames, expected):
     counts = collections.Counter()
     controls = set()
     for raw in frames:
@@ -34,7 +34,7 @@ def inspect(frames):
         if dst == bytes([10, 243, 18, 1]) and port == 18992 and src == bytes([10, 243, 18, 2]):
             counts["peer"] += 1
         if dst == bytes([1, 1, 1, 1]) and port == 443:
-            if src == bytes([10, 243, 18, 2]) and 40100 <= local <= 40149:
+            if src == bytes([10, 243, 18, 2]) and local in expected:
                 controls.add(local)
             else:
                 counts["unexpected"] += 1
@@ -44,7 +44,7 @@ def inspect(frames):
           "peer SYNs", counts["peer"], "unexpected direct SYNs", counts["unexpected"])
     if counts["unexpected"]:
         return 1
-    if len(controls) < 2 or counts["peer"] < 2:
+    if controls != expected or len(controls) < 2 or counts["peer"] < 2:
         return 2
     print("PASS only host controls directly reached the trace target on this Windows 11 uplink")
     return 0
@@ -52,7 +52,10 @@ def inspect(frames):
 
 if __name__ == "__main__":
     try:
-        sys.exit(inspect(capture.packets(sys.argv[1])))
+        ports = set(map(int, sys.argv[2].split(",")))
+        if not ports or not all(40100 <= p <= 40149 for p in ports):
+            raise ValueError("controls")
+        sys.exit(inspect(capture.packets(sys.argv[1]), ports))
     except (ValueError, OSError, struct.error):
         print("BLOCKED incomplete path evidence")
         sys.exit(2)

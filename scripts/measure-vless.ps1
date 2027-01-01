@@ -105,7 +105,7 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                 $psi.UseShellExecute=$false;$psi.RedirectStandardError=$true;$psi.RedirectStandardOutput=$true
                 $proc=[Diagnostics.Process]::Start($psi)
                 $out=$proc.StandardOutput.ReadToEndAsync();$err=$proc.StandardError.ReadToEndAsync()
-                if(!$proc.WaitForExit(10000)){$proc.Kill();$proc.WaitForExit()}
+                if(!$proc.WaitForExit(22000)){$proc.Kill();$proc.WaitForExit()}
                 $curlRC=$proc.ExitCode
                 $curlMatch=($curlRC -eq 0 -and (($out.Result -split '[\r\n]+') -contains $expected))
                 $curlClass='other'
@@ -228,10 +228,10 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                 Confirm-Host
                 if($tracking){DnsPhase "active-$mode" 12}
                 if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
-                if($external -and $mode -eq 'reconnect'){
+                if(($external -or !$nested) -and $mode -eq 'reconnect'){
                     # Terminate only the verified disposable test relay, never the host NIC.
                     $live=@(Get-Process SecureTunnel.Relay -ErrorAction Stop)
-                    if(!$nested -or $live.Count -ne 1 -or $live[0].Path -ne "$root\SecureTunnel.Relay.exe"){throw 'STCHECK-IDENTITY'}
+                    if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $live.Count -ne 1 -or $live[0].Path -ne "$root\SecureTunnel.Relay.exe"){throw 'STCHECK-IDENTITY'}
                     $live[0].Kill()
                     if(!$live[0].WaitForExit(5000)){throw 'STCHECK-INJECTION'}
                     Write-Output 'OBSERVED terminated active VLESS relay before UI disconnect'
@@ -276,7 +276,10 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
             $tracking=$true
         }catch{
             Write-Output ("BLOCKED capture startup at "+$_.InvocationInfo.ScriptLineNumber+" class="+$_.Exception.GetType().Name)
-            if($captureStarted){& pktmon.exe stop 2>&1|Out-Null}
+            if($captureStarted){
+                & pktmon.exe stop 2>&1|Out-Null
+                try{Stop-LabWriters}catch{}
+            }
         }
     }
     try{

@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [original, independent]
+        scenario: [direct, original, independent]
     runs-on: ${{ contains(fromJSON('["direct","stall"]'), matrix.scenario) && 'windows-2022' || 'windows-2025' }}
     timeout-minutes: 125
     env:
@@ -60,4 +60,6 @@ jobs:
           $sample=& .\dot-setup\independent.exe .\dot-setup\mozilla.pem direct
           if($LASTEXITCODE -or $sample -notmatch '^ip=[0-9.]+$'){throw 'Observer failed its host positive control'}
           Write-Host 'PASS independent TLS host control with separate Mozilla roots'
+          python -B scripts/rc5-test-pcap.py
+          if($LASTEXITCODE){throw 'Capture parser self-test failed'}
           if($env:ST_LAB_MODE -eq 'direct'){./scripts/guest-e2e.ps1}else{./scripts/powerlab.ps1}

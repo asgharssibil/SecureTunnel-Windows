@@ -45,11 +45,21 @@ try {
     $harness='C:\STPower\harness'
     Copy-Item "$harness\GuestWindow.*" $root
     $credRoot=Join-Path $env:LOCALAPPDATA 'SecureTunnelWindows'
+    $hostControl=@{Next=40100}
     function Snapshot {
         $routes=@(Get-NetRoute -ErrorAction SilentlyContinue -DestinationPrefix '0.0.0.0/0','::/0'|Sort-Object InterfaceIndex|ForEach-Object{"$($_.InterfaceIndex) $($_.NextHop)"})
         $dns=@(Get-DnsClientServerAddress|Where-Object {$_.InterfaceAlias -notlike '*AgentLAN*' -and $_.ServerAddresses}|Sort-Object InterfaceIndex,AddressFamily|ForEach-Object{"$($_.InterfaceIndex) "+($_.ServerAddresses -join ',')})
-        $result=@(& curl.exe --noproxy '*' -fs --local-port 40100-40149 --max-time 10 https://1.1.1.1/cdn-cgi/trace)
-        if($LASTEXITCODE -or !($result -match '^ip=')){throw 'No host baseline'}
+        # Each host check gets a distinct local port. Reusing a previous
+        # four-tuple can fail even though the host is still online.
+        $port=$hostControl.Next
+        $hostControl.Next++
+        $result=@(& C:\STPower\dot-setup\independent.exe C:\STPower\dot-setup\mozilla.pem $port)
+        if($LASTEXITCODE -ne 0 -or $result.Count -ne 1 -or $result[0] -notmatch '^ip=[0-9.]+$'){
+            Write-Host "OBSERVED host HTTPS failed observer=$LASTEXITCODE control=$port"
+            throw 'STCHECK-HOST-HTTPS'
+        }
+        Write-Host "OBSERVED verified host HTTPS control=$port"
+        if($tracking){Add-Content -Path C:\STPower\host-ports.txt -Value $port -Encoding ASCII}
         return ($routes+$dns+@($result -match '^ip=')) -join '|'
     }
     $base=Snapshot

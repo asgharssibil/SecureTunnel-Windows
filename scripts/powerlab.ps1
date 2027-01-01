@@ -399,7 +399,11 @@ try{
                 $dnsCode=$LASTEXITCODE
                 $ipCode=0
                 if($env:ST_LAB_MODE -eq 'independent'){
-                    & python -B scripts/check-private-path.py $capture
+                    $ports=Invoke-Command -Session $session -ScriptBlock {
+                        (Get-Content C:\STPower\host-ports.txt) -join ','
+                    }
+                    if($ports -notmatch '^401[0-4][0-9](,401[0-4][0-9])+$'){throw 'BLOCKED host control identity'}
+                    & python -B scripts/check-private-path.py $capture $ports
                     $ipCode=$LASTEXITCODE
                 }
                 if($dnsCode -eq 1 -or $ipCode -eq 1){throw 'FAIL plaintext or unexpected direct traffic on Windows 11 uplink'}

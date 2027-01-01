@@ -14,6 +14,7 @@ import (
     "net/netip"
     "os"
     "strings"
+    "strconv"
     "time"
 )
 
@@ -23,14 +24,18 @@ func main() {
     roots := x509.NewCertPool()
     if err != nil || !roots.AppendCertsFromPEM(pem) { os.Exit(11) }
     addr := "1.1.1.1:443"
+    d := net.Dialer{Timeout:4*time.Second}
     switch os.Args[2] {
     case "direct":
     case "mapped": // The isolated VLESS server alone maps this to the trace service.
         addr = "198.18.11.7:18443"
     default:
-        os.Exit(12)
+        // Lab host only. Never pin or override the route in a guest probe.
+        port, err := strconv.Atoi(os.Args[2])
+        if err != nil || port < 40100 || port > 40149 { os.Exit(12) }
+        d.LocalAddr = &net.TCPAddr{Port:port}
     }
-    c, err := net.DialTimeout("tcp4", addr, 4*time.Second)
+    c, err := d.Dial("tcp4", addr)
     if err != nil { os.Exit(20) }
     defer c.Close()
     if c.SetDeadline(time.Now().Add(6*time.Second)) != nil { os.Exit(21) }
