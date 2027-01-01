@@ -39,6 +39,17 @@ try {
     $p=Start-Process $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/TASKS=native') -Wait -PassThru
     if($p.ExitCode -ne 0){throw 'Original preview installer failed'}
 
+    if($env:RC53_STREAM_TRIAL -eq '1'){
+        if($env:ST_LAB_MODE -ne 'direct' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Unexpected lab'}
+        $installed=Join-Path $root 'tools\vm-isolation\Guest-Operations.ps1'
+        $check={param($f) ([IO.File]::ReadAllText((Resolve-Path $f).Path)).Replace("`r`n","`n")}
+        if((&$check $installed) -cne (&$check '.\tools\vm-isolation\Guest-Operations.ps1')){throw 'Unexpected installed source'}
+        $patch='.\scripts\rc53-candidate.ps1'
+        Copy-Item -LiteralPath $patch -Destination $installed -Force
+        if((Get-FileHash $installed).Hash -ne (Get-FileHash $patch).Hash){throw 'Candidate check failed'}
+        Write-Output ('OBSERVED separate patch trial only, installed guest reader replaced SHA256='+(Get-FileHash $installed).Hash)
+    }
+
     $harness=Join-Path $work 'harness'
     & dotnet publish scripts/guest-window -c Release -r win-x64 --self-contained true "-p:Installed=$root" -o $harness
     if($LASTEXITCODE){throw 'Harness build error'}
