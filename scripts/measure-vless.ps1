@@ -259,8 +259,18 @@ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable hosted runner 
                 }
                 Confirm-Host
                 if($tracking){
-                    $seconds=if($paired -and $mode -eq 'first'){150}else{12}
-                    DnsPhase "active-$mode" $seconds
+                    if($paired -and $mode -eq 'first'){
+                        foreach($n in 1..5){
+                            DnsPhase "active-$mode-$n" 30
+                            if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
+                            $extra=Invoke-Command -Session $session -ArgumentList $external,$base,$false,$peerExit[0] -ScriptBlock $observe
+                            Write-Output "OBSERVED active window=$n HTTPS=$($extra.HTTPS) DNS=$($extra.DNS) peerExit=$($extra.Peer) sharedNAT=$($extra.SameNAT)"
+                            if(!$extra.HTTPS -or !$extra.DNS -or !$extra.Route -or !$extra.Tun -or !$extra.Worker){throw 'STCHECK-SUSTAINED-TRAFFIC'}
+                            if($extra.SameNAT -or !$extra.Peer){throw 'STCHECK-EXPOSED'}
+                            Confirm-Host
+                        }
+                        Write-Output 'PASS all five extended samples matched the VLESS server and differed from the unchanged host'
+                    }else{DnsPhase "active-$mode" 12}
                 }
                 if($ui.HasExited -or !(Get-NetTCPConnection -LocalPort 7890 -State Listen -ErrorAction SilentlyContinue)){throw 'STCHECK-UNEXPECTED-STOP'}
                 if(($external -or !$nested) -and $mode -eq 'reconnect'){

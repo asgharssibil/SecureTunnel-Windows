@@ -146,6 +146,17 @@ class Program {
     File.WriteAllText(args[1],"ready");
     stage="stop";
     await Until(()=>File.Exists(args[2]),700);
+    // Include the trusted stage labels recorded after the initial
+    // connection. Never log the exit field, a profile, or helper frames.
+    if(!host){
+     var tail=Find<TextBox>("GuestReport");
+     if(tail!=null){
+      foreach(var line in tail.Text.Split('\n')){
+       if(System.Text.RegularExpressions.Regex.IsMatch(line,@"^\d+[.,]\d+s  (Route |VM route, |Gateway and VPN |Host policy |Connection |Session |Engine |Helper |Network |Guest |Hyper-V |STGuest |PowerShell |Monitor)[A-Za-z0-9 ,/·()+-]{1,120}\r?$"))
+        Console.WriteLine("STAGE monitor "+line.Trim());
+      }
+     }
+    }
     if(host){
      for(int i=0;i<200&&!Find<TextBlock>("HostExit").Text.Contains("HTTPS exit");i++)await Task.Delay(200);
      var result=Find<TextBlock>("HostExit").Text;
