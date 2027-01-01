@@ -115,7 +115,10 @@ function Start-GuestTunnel {
             log=@{disabled=$true}
             inbounds=@(@{type='tun';tag='guest';interface_name='STGuest';address=@('172.29.254.1/30','fd8b:80c8:42d1::1/126');auto_route=$true;strict_route=$true;stack='mixed';route_exclude_address=@('10.77.0.1/32')})
             outbounds=@(@{type='shadowsocks';tag='relay';server='10.77.0.1';server_port=7890;method='aes-256-gcm';password=$key;udp_over_tcp=$true})
-            dns=@{servers=@(@{type='tcp';tag='protected';server='1.1.1.1';server_port=53;detour='relay'});final='protected'}
+            # Clearing the Windows resolver does not evict sing-box answers.
+            # A guest lookup must still require the protected relay if it
+            # disappears before the monitor finishes retiring the guest TUN.
+            dns=@{disable_cache=$true;servers=@(@{type='tcp';tag='protected';server='1.1.1.1';server_port=53;detour='relay'});final='protected'}
             route=@{auto_detect_interface=$true;final='relay';rules=@(@{port=53;action='hijack-dns'})}
         }
         # Avoid the console writer's UTF-8 preamble. Some PowerShell Direct

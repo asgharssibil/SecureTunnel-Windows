@@ -40,6 +40,8 @@ jobs:
           $env:ST_TEST_SING_BOX_SHA256 = (Get-FileHash $env:ST_TEST_SING_BOX -Algorithm SHA256).Hash
           go test -v ./internal/engine -run '^TestUpstream(SingBoxCheck|EncryptedTraffic|VLESSPolicy|ExtraProxyPolicies|SplitPolicy)$' -count=1
           if ($LASTEXITCODE -ne 0) { throw 'adapter validation failed' }
+          python -B scripts/test-guest-dns-cache.py
+          if ($LASTEXITCODE -ne 0) { throw 'Guest DNS cache regression' }
   amnezia:
     runs-on: windows-2022
     timeout-minutes: 45
